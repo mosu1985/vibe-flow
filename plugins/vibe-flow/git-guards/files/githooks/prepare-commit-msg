@@ -32,6 +32,12 @@ GD=$(git rev-parse --git-dir 2>/dev/null) || exit 0
 [ -d "$GD/rebase-merge" ] && exit 0
 [ -d "$GD/rebase-apply" ] && exit 0
 
+# A clean `git merge --no-edit` hands this hook a message WITHOUT a final newline
+# on older git (Apple git 2.39, the default on macOS 14 and on many Macs with
+# Command Line Tools), and its interpret-trailers then glues the trailer to the
+# subject with no blank line — git does not see it as a trailer, and pre-push
+# calls the merge someone else's work. Terminate the last line first.
+[ -n "$(tail -c 1 "$MSG")" ] && printf '\n' >> "$MSG"
 git interpret-trailers --in-place --if-exists doNothing \
     --trailer "Session-Id: $ACTOR" "$MSG" 2>/dev/null || true
 exit 0

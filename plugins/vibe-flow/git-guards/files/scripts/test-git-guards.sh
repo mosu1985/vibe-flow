@@ -739,7 +739,8 @@ kit_copy() {     # $1 = repo: the kit in project layout
     cp "$ROOT"/scripts/git-guards/*.py "$ROOT"/scripts/git-guards/*.sh "$1/scripts/git-guards/"
     cp "$CH/monitorex-git-guard.sh" "$CH/monitorex_git_guard.py" "$1/.claude/hooks/"
 }
-sha_of() { { printf '%s' "$1" | sha256sum 2>/dev/null || printf '%s' "$1" | shasum -a 256; } | cut -d' ' -f1; }
+sha_of() { { printf '%s' "$1" | sha256sum 2>/dev/null || printf '%s' "$1" | shasum -a 256 2>/dev/null \
+    || printf '%s' "$1" | openssl dgst -sha256 -r; } | cut -d' ' -f1; }
 NOW_TS=$(date +%s)
 dead_pid() { sh -c 'exit 0' & local p=$!; wait "$p" 2>/dev/null; echo "$p"; }
 # Pids as a NATIVE program sees them (post-edit-tests.py writes os.getpid() into its
@@ -2248,6 +2249,15 @@ IGS="$TMP/port-igs"; mkrepo "$IGS"; kit_copy "$IGS"
 want=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$IGS/.git/monitorex-hooks/pre-push" 2>/dev/null)
 [ -n "$want" ] && [ "$(cat "$IGS/.git/monitorex-hooks/pre-push.sha256" 2>/dev/null)" = "$want" ] \
     && ok "install-git-guards: hook digest written without shasum" || bad "install-git-guards digest without shasum" "want=$want got=$(cat "$IGS/.git/monitorex-hooks/pre-push.sha256" 2>/dev/null)"
+# macOS 14 and older: no sha256sum at all, and the case above hides shasum too —
+# both used to give an EMPTY digest there and failed the acceptance of the install.
+[ "$(PATH="$H_NOSHA:$H_NOSHASUM:$PATH" sha_of abc)" = "$ABC" ] \
+    && ok "sha_of: openssl when there is neither sha256sum nor shasum" || bad "sha_of openssl fallback" "$(PATH="$H_NOSHA:$H_NOSHASUM:$PATH" sha_of abc)"
+IGO="$TMP/port-igo"; mkrepo "$IGO"; kit_copy "$IGO"
+( cd "$IGO" && PATH="$H_NOSHA:$H_NOSHASUM:$PATH" bash scripts/install-git-guards.sh ) >/dev/null 2>&1
+want=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$IGO/.git/monitorex-hooks/pre-push" 2>/dev/null)
+[ -n "$want" ] && [ "$(cat "$IGO/.git/monitorex-hooks/pre-push.sha256" 2>/dev/null)" = "$want" ] \
+    && ok "install-git-guards: hook digest written with neither sha256sum nor shasum (openssl)" || bad "install-git-guards digest via openssl" "want=$want got=$(cat "$IGO/.git/monitorex-hooks/pre-push.sha256" 2>/dev/null)"
 
 echo "== portability: a bypass mark's age is fail-closed (stat empty / junk / GNU / BSD / future) =="
 PY_MTIME='import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))'
