@@ -125,6 +125,10 @@ The user grants in advance automatic launch of vibe-flow agents under these rule
 - 🔴 **Red first** — for a bug fix in logic and for a new pure function: write the test → run it → **see it red** (put the output in the report) → only then the code. Not for integration tests that write to a shared database. This is not checked automatically: it rests on the plan reviewer (`### 🔴 Red first` in the plan) and on the `vibe-flow:test-runner` report
 - 🔴 **Tests after an edit:** if an edit to a file returned `block` with the tail of a test run (the post-edit tests hook, `GG_POST_EDIT_TESTS=1`) — fix the cause before going on. Do not work around it: no skipping the test, no loosening the assertion to make it pass
 
+## 🐚 Shell commands
+- 🔴 **An `rm` that Claude Code cannot check stops the agent with a question, even in auto mode.** A removal whose target comes from a variable or `$(…)`, or an `rm` next to a `sh -c "…"` script, "requires explicit approval and cannot be auto-allowed by permission rules": no `allow` rule and no auto mode lets it through, the user has to press "Yes" by hand. A security reviewer's live sandbox probe (`S=…; rm -rf $S; … -- /bin/sh -c "…"`) stopped a whole session this way
+- So, in every agent: `rm` only on a literal absolute path or a guarded `"${VAR:?}"`, as a separate command; a multi-line probe or script goes into a file in the session scratchpad and runs as `sh <file>`, with no `rm` inside `sh -c`. Temporary files in the scratchpad need no cleanup at all
+
 ## 🌐 Browser
 - UI checks and work in web consoles — the `vibe-flow:browser-operator` agent (Claude in Chrome extension)
 - Several browsers connected → ask the user which one, and pass the agent the `deviceId`
