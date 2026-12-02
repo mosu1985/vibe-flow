@@ -126,13 +126,20 @@ p_cwd() {
     if [ -n "$c" ]; then printf '%s\n' "$c"; fi
 }
 ps_table() { ps -A -o pid=,ppid=,pgid= 2>/dev/null || true; }
-group_members() { ps_table | awk -v g="$1" '$3 == g { print $1 }'; }
-tree_members() {   # $1 and all its descendants (cycle-safe)
-    ps_table | awk -v r="$1" '{ k[$2] = k[$2] " " $1 }
-        END { q[1] = r; h = 1; t = 1; seen[r] = 1
-              while (h <= t) { p = q[h++]; print p
-                  n = split(k[p], c, " ")
-                  for (i = 1; i <= n; i++) if (!(c[i] in seen)) { seen[c[i]] = 1; q[++t] = c[i] } } }'
+# Members AND their start times from ONE ps call: a member that dies and whose number
+# goes to another program between two separate calls would otherwise carry the new
+# program's start time into the snapshot, and the checks before TERM / KILL would pass.
+# Prints "pid lstart" lines (lstart = the 5 words of `ps -o lstart`).
+member_snapshot() {   # group|tree root
+    LC_ALL=C ps -A -o pid=,ppid=,pgid=,lstart= 2>/dev/null | awk -v mode="$1" -v r="$2" '
+        NF >= 8 { ls[$1] = $4 " " $5 " " $6 " " $7 " " $8; pg[$1] = $3; k[$2] = k[$2] " " $1 }
+        END {
+            if (mode == "group") { for (p in pg) if (pg[p] == r) print p, ls[p]; exit }
+            if (!(r in ls)) exit
+            q[1] = r; h = 1; t = 1; seen[r] = 1
+            while (h <= t) { p = q[h++]; print p, ls[p]
+                n = split(k[p], c, " ")
+                for (i = 1; i <= n; i++) if (!(c[i] in seen) && (c[i] in ls)) { seen[c[i]] = 1; q[++t] = c[i] } } }' || true
 }
 # This script and every process above it: never signalled, whatever a record says.
 ancestors() {
@@ -148,17 +155,12 @@ is_ancestor() {
 }
 # One line per member: "<pid> <lstart, 5 words>". Taken BEFORE the first signal; every
 # later signal goes only to a pid whose start time is still this one (C7).
-snapshot() {   # pids… → lines
-    local list
-    list=$(printf '%s\n' "$@" | awk 'NF { printf "%s%s", sep, $1; sep = "," }')
-    [ -n "$list" ] || return 0
-    LC_ALL=C ps -o pid=,lstart= -p "$list" 2>/dev/null | awk 'NF >= 6 { print $1, $2, $3, $4, $5, $6 }' || true
-}
 # Fresh check right before a signal: same start time, our uid, not claude / codex.
-may_signal() {   # pid lstart
+may_signal() {   # pid lstart [pgid it must still belong to]
     local u
     p_alive "$1" || return 1
     same_lstart "$(p_lstart "$1")" "$2" || return 1
+    if [ -n "${3:-}" ] && [ "$(p_field "$1" pgid)" != "$3" ]; then return 1; fi
     u=$(p_field "$1" uid); [ "$u" = "$MY_UID" ] || return 1
     is_agent_name "$(p_comm "$1")" && return 1
     return 0
@@ -167,9 +169,13 @@ still_there() { p_alive "$1" && same_lstart "$(p_lstart "$1")" "$2"; }
 
 # Members of a confirmed launch: the process group when the leader owns one
 # (wt-dev.sh start makes it so), otherwise the process tree. Sets MEMBERS, MODE, WHY.
-collect_members() {   # pid
-    if [ "$(p_field "$1" pgid)" = "$1" ]; then MODE=group; MEMBERS=$(group_members "$1")
-    else MODE=tree; MEMBERS=$(tree_members "$1"); fi
+collect_members() {   # pid [mode] → MODE, MEMBER_SNAP ("pid lstart" lines), MEMBERS
+    MODE=${2:-}
+    if [ -z "$MODE" ]; then
+        if [ "$(p_field "$1" pgid)" = "$1" ]; then MODE=group; else MODE=tree; fi
+    fi
+    MEMBER_SNAP=$(member_snapshot "$MODE" "$1")
+    MEMBERS=$(printf '%s\n' "$MEMBER_SNAP" | awk 'NF { print $1 }')
     members_safe
 }
 members_safe() {   # MEMBERS, MODE → no parent of ours, no claude / codex among them (sets WHY)
@@ -193,7 +199,7 @@ dev_like() {   # args
 # confirmed, R_PID, R_WHY, and for confirmed MODE + MEMBERS.
 resolve_posix() {
     local sp="" se="" e="" m="" l=""
-    R_STATE=none; R_PID=""; R_WHY=""
+    R_STATE=none; R_PID=""; R_WHY=""; R_LSTART=""
     [ -f "$PIDFILE" ] || return 0
     R_PID=$(awk 'NR == 1 { print $1 }' "$PIDFILE" 2>/dev/null || true)
     if ! is_num "$R_PID" || [ "$R_PID" -le 1 ]; then R_STATE=foreign; R_WHY="the record is unreadable"; return 0; fi
@@ -219,25 +225,30 @@ resolve_posix() {
     if [ -z "$m" ] || ! in_tree "$m"; then R_WHY="its working directory is not in this tree"; return 0; fi
     # (b) group or tree, (c) no claude / codex and no parent of ours among its members
     collect_members "$R_PID" || { R_WHY=$WHY; return 0; }
+    R_LSTART=$l
     R_STATE=confirmed
 }
 
 # TERM the members (the whole group at once when the leader owns it), give them the
 # grace period, then KILL every survivor that still passes may_signal.
-terminate_members() {   # leader mode members… → 0 when nothing is left
-    local leader="$1" mode="$2" snap p l i left
-    shift 2
-    snap=$(snapshot "$@")
+terminate_members() {   # leader mode [confirmed leader lstart] — members from MEMBER_SNAP → 0 when nothing is left
+    local leader="$1" mode="$2" want="${3:-}" snap p l i left pg=""
+    snap=$MEMBER_SNAP
     [ -n "$snap" ] || return 0
     l=$(printf '%s\n' "$snap" | awk -v p="$leader" '$1 == p { $1 = ""; sub(/^ /, ""); print }')
-    if [ "$mode" = group ] && [ -n "$l" ] && may_signal "$leader" "$l"; then
+    # The snapshot must describe the leader that was confirmed, not a newcomer under its number.
+    if [ -n "$want" ] && ! same_lstart "$l" "$want"; then
+        say "⚠️  pid $leader changed while it was being stopped — left alone"; return 1
+    fi
+    [ "$mode" = group ] && pg=$leader
+    if [ "$mode" = group ] && [ -n "$l" ] && may_signal "$leader" "$l" "$pg"; then
         # The group exists while any member lives, so its number cannot be reused
         # under us; members spawned after the snapshot get the TERM too.
         kill -TERM -- "-$leader" 2>/dev/null || true
     else
         while read -r p l; do
             [ -n "$p" ] || continue
-            if may_signal "$p" "$l"; then kill -TERM "$p" 2>/dev/null || true; fi
+            if may_signal "$p" "$l" "$pg"; then kill -TERM "$p" 2>/dev/null || true; fi
         done <<EOF
 $snap
 EOF
@@ -257,7 +268,7 @@ EOF
     left=0
     while read -r p l; do
         [ -n "$p" ] || continue
-        if may_signal "$p" "$l"; then kill -KILL "$p" 2>/dev/null || true; fi
+        if may_signal "$p" "$l" "$pg"; then kill -KILL "$p" 2>/dev/null || true; fi
     done <<EOF
 $snap
 EOF
@@ -312,11 +323,12 @@ sweep_posix() {
         case "$seen" in *" $pid "*) continue ;; esac
         is_dev_launch "$(p_args "$pid")" || continue
         if is_ancestor "$pid" || is_agent_name "$(p_comm "$pid")"; then continue; fi
-        MODE=tree; MEMBERS=$(tree_members "$pid")
-        if ! members_safe; then say "⚠️  orphaned dev (pid $pid) left alone: $WHY"; continue; fi
+        if ! collect_members "$pid" tree; then say "⚠️  orphaned dev (pid $pid) left alone: $WHY"; continue; fi
         for m in $MEMBERS; do seen="$seen$m "; done
-        # shellcheck disable=SC2086
-        if terminate_members "$pid" tree $MEMBERS; then say "stopped an orphaned dev (pid $pid)"; fi
+        # The snapshot is taken: re-check that its leader is still that dev launch in this tree.
+        cwd=$(p_cwd "$pid")
+        if ! { is_dev_launch "$(p_args "$pid")" && [ -n "$cwd" ] && in_tree "$cwd"; }; then continue; fi
+        if terminate_members "$pid" tree; then say "stopped an orphaned dev (pid $pid)"; fi
     done <<EOF
 $cwds
 EOF
@@ -471,8 +483,7 @@ stop_record() {
         fi
         say "dev stopped (Windows pid $R_WIN)"; drop_record; return 0
     fi
-    # shellcheck disable=SC2086
-    if terminate_members "$R_PID" "$MODE" $MEMBERS; then
+    if terminate_members "$R_PID" "$MODE" "$R_LSTART"; then
         say "dev stopped (pid $R_PID)"; drop_record; return 0
     fi
     say "⚠️  dev (pid $R_PID) did not stop completely — record kept"
