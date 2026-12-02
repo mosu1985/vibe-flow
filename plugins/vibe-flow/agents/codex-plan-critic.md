@@ -92,7 +92,7 @@ python3 -I -c '
 import os, re, stat, subprocess, sys
 NAME = "dev-codex-critic"
 SAFE_RUNNER = re.compile(r"/[A-Za-z0-9._/+-]+")       # called unquoted: no spaces or shell characters
-ANSWER_NAME = re.compile(r"codex-[A-Za-z0-9._-]{1,100}\.json")
+ANSWER_NAME = re.compile(r"codex-[A-Za-z0-9._-]{1,89}\.json")
 UNQUOTABLE = re.compile(r"[\x22\x27$`\\\x00-\x1f\x7f]")  # quotes, $, backquote, backslash, control
 
 def reject(why):
@@ -156,7 +156,7 @@ ANSWER
 What the check accepts, and nothing else:
 - **runner** = the value of `TGA_CODEX_RUNNER`: an absolute path of safe characters to a file named `dev-codex-critic` that is **its own `realpath`** (no symlink, `..` or `//` — the path that is checked is the path that runs); an executable regular file; **outside the review root, outside the main project of its git repository and outside `<project>-wt`** (a runner that the reviewed code can rewrite is not a runner); owned by the current uid and not writable by group or others (nor is its directory)
 - **chat** = `TGA_DEV`, exactly `-?[0-9]+`
-- **answer file** = an absolute path named `codex-<name>.json` (`codex-[A-Za-z0-9._-]{1,100}\.json`, as the runner requires) whose directory lies outside the review root, the main project and `<project>-wt`
+- **answer file** = an absolute path named `codex-<name>.json` (`codex-[A-Za-z0-9._-]{1,89}\.json`: the runner allows at most 100 characters after `codex-` for both the answer file and `<name>-prompt.txt`, and the prompt file name is 6 characters longer) whose directory lies outside the review root, the main project and `<project>-wt`
 - the root and the answer path have no quote, `$`, backquote, backslash or control character, so they can be pasted literally inside double quotes
 
 Output `runner-ok` → in steps 1–3 use the printed `RUNNER`, `CHAT`, `ROOT`, `OUT` literally. Anything else (`runner-rejected: …`, a crash) → `❌ Critic unavailable: runner not accepted — <the printed reason>`. **Finish.** No fallback to `codex exec`: a session that carries the variable is one where Codex must not run directly.
