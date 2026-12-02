@@ -171,8 +171,10 @@ Errors name the line number and, for a repeat, the key, never the line's content
   `deploying=`. The base also writes `.deploying/owner`, a random token of this run.
   It remembers the token before it tries the reservation, and on exit it removes
   `.deploying` only while `owner` holds that token. So a connection that drops right
-  after `mkdir` does not leave the server busy, and another run's reservation is
-  never touched (a rollback's id can repeat, the token cannot).
+  after `mkdir` does not leave the server busy, as long as the exit trap can still reach
+  the server; if it cannot, `.deploying` stays, the script prints a WARNING and the owner
+  removes it by hand. Another run's reservation is never touched (a rollback's id can
+  repeat, the token cannot).
 
 ## 🗂️ The `deploy/` folder
 

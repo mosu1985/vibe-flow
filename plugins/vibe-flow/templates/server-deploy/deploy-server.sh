@@ -90,7 +90,7 @@ target_value() { # <key> <allowed value regex>
 
 load_target() {
   [[ -f "$TARGET_FILE" ]] || die "deploy/target.env is missing: PROJECT_ID, SSH_TARGET, REMOTE_ROOT"
-  local LC_ALL=C
+  local -x LC_ALL=C
   PROJECT_ID="$(target_value PROJECT_ID '^[a-z0-9][a-z0-9-]{0,63}$')"
   # No leading `-`: ssh and cd would take the value for an option.
   SSH_TARGET="$(target_value SSH_TARGET '^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*$')"
@@ -136,7 +136,8 @@ check_tracked_clean() {
 file_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; } # GNU first: GNU `stat -f` prints fs info
 
 check_env_grammar() { # LF only; empty lines, `#` comments and KEY=value from the line start; a key once
-  local LC_ALL=C line key seen=" " n=0
+  local -x LC_ALL=C
+  local line key seen=" " n=0
   # -a: a NUL byte must not turn the file into "binary" and hide the CR.
   if LC_ALL=C grep -a -q $'\r' "$ENV_SRC"; then die ".env.prod.local: CR found, only LF line ends are allowed"; fi
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -152,7 +153,7 @@ check_env_grammar() { # LF only; empty lines, `#` comments and KEY=value from th
 }
 
 env_value() { # <KEY> → its value; one pair of surrounding '…' or "…" is removed, nothing is expanded
-  local LC_ALL=C
+  local -x LC_ALL=C
   [[ "$1" =~ $KEY_RE ]] || die "bad key name: $1"
   sed -n "s/^$1=//p" "$ENV_SRC" | sed -e "s/^'\\(.*\\)'\$/\\1/" -e 's/^"\(.*\)"$/\1/'
 }
@@ -171,7 +172,7 @@ check_env() {
 }
 
 env_scan_values() { # every value of 8+ characters (bytes: a superset), one per line, for the log check only
-  local LC_ALL=C # bytes, not characters: a non-UTF-8 value must not make sed fail and drop the patterns
+  local -x LC_ALL=C # bytes, not characters: a non-UTF-8 value must not make sed fail and drop the patterns
   sed -n 's/^[A-Z_][A-Z0-9_]*=//p' "$ENV_SRC" | sed -e "s/^'\\(.*\\)'\$/\\1/" -e 's/^"\(.*\)"$/\1/' | awk 'length($0) >= 8'
 }
 
