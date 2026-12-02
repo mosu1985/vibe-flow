@@ -7,9 +7,24 @@ text: it knows the modes, markers and files below and checks the project against
 them. A project that does not follow them is set up by hand from the terminal, or
 not at all.
 
-Everything below is a **requirement**. The reference implementation this standard was
-taken from already meets every point; `deploy-server.sh` next to this file is a base
-that meets them too, with only the project-specific actions left to fill in.
+Everything below is a **requirement**. `deploy-server.sh` next to this file is a base
+that meets every point, with only the project-specific actions left to fill in.
+**Start a new project from this base**, not from the reference implementation.
+
+The reference implementation this standard was taken from (SAMGlobal's
+`scripts/deploy-server.sh`) meets: the modes and their exact argv; the sha check;
+the release id format; rollback only to `previous`; the `deployed:` and
+`rolled back to` markers; the `releases:` line, and no `releases:` line while the
+host key is not confirmed; the atomic `.deploying` reservation; `DEPLOY_LOG_DIR`.
+
+🔴 These requirements are **new in the base, and the reference does not meet them
+yet**:
+
+- grammar v1 of `.env.prod.local` (a repeated key, `export`, a leading space, a CR,
+  a key longer than 64 characters are errors);
+- the checks inside the script that the file is not a link, is not tracked by git
+  and is at most 64 KB;
+- the fail-closed check of the log for prod values, with quarantine.
 
 ## 📍 Where things are
 
@@ -112,24 +127,31 @@ the file the same way:
 
 - line ends: **LF only**; a CR anywhere is an error;
 - each line is one of: empty; a comment starting with `#` in the first column;
-  `KEY=value` where `KEY` matches `^[A-Z_][A-Z0-9_]*$` and starts at the first column;
-- an error: `export KEY=…`, a leading space or tab, a lowercase key, a line without
-  `=`, a key that repeats.
+  `KEY=value` where `KEY` matches `^[A-Z_][A-Z0-9_]*$`, is at most 64 characters
+  long and starts at the first column;
+- an error: `export KEY=…`, a leading space or tab, a lowercase key, a key longer
+  than 64 characters, a line without `=`, a key that repeats.
 
 Errors name the line number and, for a repeat, the key, never the line's content.
 
 ## 📜 Log
 
-- The script writes its raw log under **`$DEPLOY_LOG_DIR`** when the variable is set
-  (the runner sets it inside the job's own temporary folder, which is deleted with
-  the job); without it, under a folder of the user's home.
+- The script writes its raw log under **`$DEPLOY_LOG_DIR`** when the variable is set;
+  without it, under a folder of the user's home.
+- 🔴 **Under the runner the raw log does not outlive the job.** The runner sets
+  `DEPLOY_LOG_DIR` inside the job's own temporary folder and deletes that folder,
+  with the clone, when the script ends. What stays is the runner's own log of the
+  job, with every prod value masked: `dev-deploy-logs/<job id>.log` in the runner's
+  data folder.
 - 🔴 No secrets in the log: after each run the script checks the log for every
   value from `.env.prod.local` (8+ characters) and prints only how many it found.
   🔴 **Found any, or the check itself failed → fail closed:** the log is renamed to
   `<log>.quarantine` (mode `600`), `STOP: … the log is quarantined: <path>` goes to
   stderr without any value, and the script exits `≠ 0`, even after a successful
-  deploy. The runner then reports the outcome as unknown, and the owner looks at the
-  quarantined log and fixes the output that leaked.
+  deploy. The runner then reports the outcome as unknown. The owner finds the output
+  that leaked and fixes it: under the runner from its masked log of the job (the
+  quarantined file is gone with the job folder), on a manual run from the
+  quarantined file at the printed path.
 - The runner starts the script with exactly these variables: `HOME`, `USER`,
   `LOGNAME`, `LANG`, `TMPDIR`, `PATH`, `DEPLOY_LOG_DIR`. No ssh-agent, no tokens:
   the script must not rely on anything else from the environment.
@@ -145,7 +167,12 @@ Errors name the line number and, for a repeat, the key, never the line's content
 - Remote command lines are built with `printf %q`; text read from the server is
   validated before use (the server is trusted less than the deploy machine).
 - One deploy or rollback at a time: an atomic reservation on the server
-  (`mkdir .deploying`), reported by CHECK as `deploying=`.
+  (`mkdir .deploying`, the release id in `.deploying/id`), reported by CHECK as
+  `deploying=`. The base also writes `.deploying/owner`, a random token of this run.
+  It remembers the token before it tries the reservation, and on exit it removes
+  `.deploying` only while `owner` holds that token. So a connection that drops right
+  after `mkdir` does not leave the server busy, and another run's reservation is
+  never touched (a rollback's id can repeat, the token cannot).
 
 ## 🗂️ The `deploy/` folder
 

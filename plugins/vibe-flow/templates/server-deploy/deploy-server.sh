@@ -34,7 +34,7 @@ PROJECT_REQUIRED_KEYS=()
 #   releases/<id>/                   one directory per release
 #   current  -> releases/<id>        symlink to the live release
 #   previous -> releases/<id>        symlink to the release before it: the only rollback target
-#   .deploying/id                    set and cleared by the base while a deploy or rollback runs
+#   .deploying/id, .deploying/owner  set and cleared by the base while a deploy or rollback runs
 # project_deploy and project_rollback must leave `current` and `previous` like this when they succeed.
 
 project_check() { # <sha>: read-only readiness facts (env key names, thresholds). Never writes, never deploys.
@@ -57,6 +57,7 @@ TARGET_FILE="$REPO/deploy/target.env"
 KNOWN_HOSTS="$REPO/deploy/known_hosts"
 LOG_DIR="${DEPLOY_LOG_DIR:-$HOME/.local/state/server-deploy/$(basename "$REPO")}"
 KEY_RE='^[A-Z_][A-Z0-9_]*$'
+KEY_NAME_MAX=64
 SHA_RE='^[0-9a-f]{40}$'
 ID_RE='^[0-9a-f]{40}-[0-9]{8}T[0-9]{6}Z$'
 NOT_FILLED_MARK="project_part_not_filled"
@@ -136,13 +137,15 @@ file_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; } # GNU first
 
 check_env_grammar() { # LF only; empty lines, `#` comments and KEY=value from the line start; a key once
   local LC_ALL=C line key seen=" " n=0
-  if LC_ALL=C grep -q $'\r' "$ENV_SRC"; then die ".env.prod.local: CR found, only LF line ends are allowed"; fi
+  # -a: a NUL byte must not turn the file into "binary" and hide the CR.
+  if LC_ALL=C grep -a -q $'\r' "$ENV_SRC"; then die ".env.prod.local: CR found, only LF line ends are allowed"; fi
   while IFS= read -r line || [[ -n "$line" ]]; do
     n=$((n + 1))
     [[ -z "$line" || "$line" == "#"* ]] && continue
     key="${line%%=*}"
     # The line itself is never printed: it may hold a value.
     [[ "$line" == *=* && "$key" =~ $KEY_RE ]] || die ".env.prod.local line $n: not KEY=value (no export, no leading space, key [A-Z_][A-Z0-9_]*)"
+    ((${#key} <= KEY_NAME_MAX)) || die ".env.prod.local line $n: the key is longer than $KEY_NAME_MAX characters"
     [[ "$seen" != *" $key "* ]] || die ".env.prod.local line $n: key $key repeats"
     seen="$seen$key "
   done <"$ENV_SRC"
@@ -167,14 +170,17 @@ check_env() {
   ((${#missing[@]} == 0)) || die "missing in .env.prod.local: ${missing[*]}"
 }
 
-env_scan_values() { # every value of 8+ characters, one per line, for the log check only
+env_scan_values() { # every value of 8+ characters (bytes: a superset), one per line, for the log check only
+  local LC_ALL=C # bytes, not characters: a non-UTF-8 value must not make sed fail and drop the patterns
   sed -n 's/^[A-Z_][A-Z0-9_]*=//p' "$ENV_SRC" | sed -e "s/^'\\(.*\\)'\$/\\1/" -e 's/^"\(.*\)"$/\1/' | awk 'length($0) >= 8'
 }
 
 secret_scan() { # <log file> → how many prod values appear in it; the values stay inside the pipes
   local count status=0
   [[ -f "$ENV_SRC" ]] || { say 0; return 0; } # no prod values on this machine, nothing to leak
-  count="$(grep -o -F -f <(env_scan_values) -- "$1" | LC_ALL=C sort -u | wc -l)" || status=$?
+  # LC_ALL=C and -a: GNU grep 3.5+ stops printing -o matches after a NUL byte, or on bytes that are not
+  # UTF-8 under a UTF-8 locale; the leak would go uncounted and the log would not be quarantined.
+  count="$(LC_ALL=C grep -a -o -F -f <(env_scan_values) -- "$1" | LC_ALL=C sort -u | wc -l)" || status=$?
   ((status <= 1)) || return 1 # grep: 1 = no match, 2 = error
   printf '%s\n' "$((count))"
 }
@@ -200,20 +206,33 @@ releases_line() { # <facts> → the exact line the deploy runner parses; an empt
     "$(state_field "$1" current)" "$(state_field "$1" previous)" "$(state_field "$1" deploying)"
 }
 
-RESERVED_ID=""
+OWNER_TOKEN_RE='^[0-9a-f]{32}$'
+RESERVATION_TOKEN="" # set BEFORE the reservation is tried: the EXIT trap must free it even if SSH breaks after mkdir
+
+new_owner_token() { # 32 hex characters, unique to this run (a rollback's id repeats, so the id cannot be the owner)
+  local token
+  token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ "$token" =~ $OWNER_TOKEN_RE ]] || die "could not make a reservation token"
+  printf '%s' "$token"
+}
+
 reserve() { # <id>: atomic on the server; a second deploy or rollback stops here
-  local out
-  out="$(ssh_remote "$(printf 'mkdir -p %q && cd %q || exit 3; if mkdir .deploying 2>/dev/null; then printf %%s %q > .deploying/id && echo ok; else echo busy; fi' \
-    "$REMOTE_ROOT" "$REMOTE_ROOT" "$1")")" || die "could not reserve the server"
-  [[ "$out" == ok ]] || die "another deploy or rollback is running on the server (.deploying exists)"
-  RESERVED_ID="$1"
+  local out token
+  token="$(new_owner_token)" || exit 1
+  RESERVATION_TOKEN="$token"
+  # On the server: HUP and PIPE are ignored so a dropped connection cannot stop between mkdir and the owner
+  # file; if a file cannot be written, the directory this command just made is removed again.
+  out="$(ssh_remote "$(printf 'trap "" HUP PIPE; mkdir -p %q && cd %q || exit 3; if ! mkdir .deploying 2>/dev/null; then echo busy; elif printf %%s %q > .deploying/owner && printf %%s %q > .deploying/id; then echo ok; else rm -rf .deploying; echo failed; fi' \
+    "$REMOTE_ROOT" "$REMOTE_ROOT" "$token" "$1")")" || die "could not reserve the server"
+  [[ "$out" != busy ]] || die "another deploy or rollback is running on the server (.deploying exists)"
+  [[ "$out" == ok ]] || die "could not reserve the server"
 }
 
 # shellcheck disable=SC2016 # the single-quoted `$(…)` runs on the server, not here
-release_reservation() { # EXIT trap: free the server only if it is still our reservation
-  [[ -n "$RESERVED_ID" ]] || return 0
-  ssh_remote "$(printf 'cd %q && if [ "$(cat .deploying/id 2>/dev/null)" = %q ]; then rm -rf .deploying; fi' \
-    "$REMOTE_ROOT" "$RESERVED_ID")" || say "WARNING: could not clear .deploying on the server: remove it there by hand"
+release_reservation() { # EXIT trap: free the server only if .deploying holds this run's owner token
+  [[ -n "$RESERVATION_TOKEN" ]] || return 0
+  ssh_remote "$(printf 'cd %q && if [ "$(cat .deploying/owner 2>/dev/null)" = %q ]; then rm -rf .deploying; fi' \
+    "$REMOTE_ROOT" "$RESERVATION_TOKEN")" || say "WARNING: could not clear .deploying on the server: if it is this run's (.deploying/owner), remove it there by hand"
 }
 
 # ── modes ────────────────────────────────────────────────────────────────────
