@@ -20,6 +20,8 @@ Paste into the project's CLAUDE.md ("Git" section).
   this workspace's Orca tabs, removes the worktree. Refuses if the work is saved
   neither on a remote nor in the main branch. A bare `git worktree remove` leaves
   the dev server orphaned and the workspace hanging in the Orca sidebar
+- **A dev server you started only for a check — stop it when done** (`scripts/wt-dev.sh stop`)
+- **Simulators/emulators you boot for tests — shut them down after the run** (e.g. `xcrun simctl shutdown <udid>`)
 - **Bypasses — only out loud:** `scripts/git-confirm.sh <target>`, `MONITOREX_SKIP_TESTS=1`
 - 🔴 **Bypass marks are set by a human, not an agent** (`git-confirm.sh`,
   `git-allow-push.sh add`, `git-allow-delete.sh add` — the hook rejects them from
