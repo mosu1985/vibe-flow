@@ -2840,10 +2840,12 @@ DEV
     out=$(wdev status "$G3"); rc=$?
     [ $rc -eq 0 ] && echo "$out" | grep -q "pid $PID" && ok "wt-dev status: running, pid" || bad "wt-dev status" "rc=$rc $out"
     P3=$(ds_pids g3)
+    # the recorded start 1 s off: Linux procps can round lstart differently between two calls
+    echo "$SP $((SE + 1))" > "$G3/.wt-dev.start"
     out=$(wdev stop "$G3"); rc=$?
     # shellcheck disable=SC2086
     [ $rc -eq 0 ] && ! anyalive $P3 && [ ! -e "$G3/.wt-dev.pid" ] && [ ! -e "$G3/.wt-dev.start" ] \
-        && ok "wt-dev stop: the whole group is gone, both record files removed" || bad "wt-dev stop" "rc=$rc alive among $P3: $out"
+        && ok "wt-dev stop: the whole group is gone, both record files removed (recorded start 1 s off is the same launch)" || bad "wt-dev stop" "rc=$rc alive among $P3: $out"
     out=$(wdev status "$G3"); rc=$?
     [ $rc -ne 0 ] && echo "$out" | grep -q 'not running' && ok "wt-dev status after stop: not running, rc != 0" || bad "wt-dev status after stop" "rc=$rc $out"
     tclean
@@ -2879,6 +2881,13 @@ DEV
     palive "$SL" && [ ! -e "$T/.wt-dev.pid" ] && [ ! -e "$T/.wt-dev.start" ] \
         && ok "wt-dev stop: pid reused by another process (own group, cwd in the tree) — left alone, both files removed" \
         || bad "wt-dev stop: reused pid" "$out"
+    # the ±2 s window is narrow: a start 5 s off is another launch
+    SLE=$("$PYBIN" -c 'import sys, time; print(int(time.mktime(time.strptime(" ".join(sys.argv[1].split("_")).strip(), "%a %b %d %H:%M:%S %Y"))))' "$(plst "$SL")" 2>/dev/null)
+    echo "$SL" > "$T/.wt-dev.pid"; echo "$SL $((SLE + 5))" > "$T/.wt-dev.start"
+    out=$(wdev stop "$T")
+    [ -n "$SLE" ] && palive "$SL" && [ ! -e "$T/.wt-dev.pid" ] \
+        && ok "wt-dev stop: recorded start 5 s off — another launch, left alone" \
+        || bad "wt-dev stop: start 5 s off" "start=$SLE $out"
     tclean
 
     # an older record (no .wt-dev.start) whose pid belongs to a process started AFTER it (S6)

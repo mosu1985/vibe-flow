@@ -100,6 +100,17 @@ to_epoch() {
     e=$(date -d "$1" +%s 2>/dev/null) || e=$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$1" +%s 2>/dev/null) || e=""
     if is_num "$e"; then printf '%s\n' "$e"; fi
 }
+# Two start times of the same process may differ by a second: Linux procps derives
+# lstart from the boot time and rounds, so two `ps` calls can disagree. A reused pid
+# starts long after the recorded launch, so a ±2 s window keeps the identity check.
+same_start() {   # epoch epoch
+    is_num "${1:-}" && is_num "${2:-}" || return 1
+    [ $(( $1 - $2 )) -ge -2 ] && [ $(( $1 - $2 )) -le 2 ]
+}
+same_lstart() {   # lstart lstart (as ps prints them)
+    [ "$1" = "$2" ] && return 0
+    same_start "$(to_epoch "$1")" "$(to_epoch "$2")"
+}
 file_mtime() {   # GNU stat first: GNU `stat -f %m` prints filesystem info instead of failing
     local m=""
     m=$(stat -c %Y "$1" 2>/dev/null) || m=$(stat -f %m "$1" 2>/dev/null) || m=""
@@ -147,12 +158,12 @@ snapshot() {   # pids… → lines
 may_signal() {   # pid lstart
     local u
     p_alive "$1" || return 1
-    [ "$(p_lstart "$1")" = "$2" ] || return 1
+    same_lstart "$(p_lstart "$1")" "$2" || return 1
     u=$(p_field "$1" uid); [ "$u" = "$MY_UID" ] || return 1
     is_agent_name "$(p_comm "$1")" && return 1
     return 0
 }
-still_there() { p_alive "$1" && [ "$(p_lstart "$1")" = "$2" ]; }
+still_there() { p_alive "$1" && same_lstart "$(p_lstart "$1")" "$2"; }
 
 # Members of a confirmed launch: the process group when the leader owns one
 # (wt-dev.sh start makes it so), otherwise the process tree. Sets MEMBERS, MODE, WHY.
@@ -174,7 +185,7 @@ members_safe() {   # MEMBERS, MODE → no parent of ours, no claude / codex amon
 dev_like() {   # args
     if [ -n "$GG_DEV_PROC_MATCH" ]; then case "$1" in *"$GG_DEV_PROC_MATCH"*) return 0 ;; esac; fi
     printf '%s\n' "$1" | awk '{ for (i = 1; i <= NF; i++) { n = split($i, a, "/")
-            if (a[n] == "npm" || a[n] == "npm-cli.js" || a[n] == "next" || a[n] ~ /^next-server/) f = 1 } }
+            if (a[n] ~ /^(npm|npm-cli\.js|pnpm|pnpm\.c?js|yarn|yarn\.c?js|bun|next|vite)$/ || a[n] ~ /^next-server/) f = 1 } }
         END { exit !f }'
 }
 
@@ -195,7 +206,7 @@ resolve_posix() {
     if [ -f "$STARTFILE" ]; then read -r sp se _ < "$STARTFILE" 2>/dev/null || true; fi
     if [ "$sp" = "$R_PID" ] && is_num "$se"; then
         # (a) the launch recorded by wt-dev.sh start: the same pid AND the same start
-        if [ "$e" != "$se" ]; then R_WHY="it started at another time: the number went to another process"; return 0; fi
+        if ! same_start "$e" "$se"; then R_WHY="it started at another time: the number went to another process"; return 0; fi
     else
         # An older record (or one rewritten by a restart without .wt-dev.start): the
         # process must be older than the record, and look like a dev server.

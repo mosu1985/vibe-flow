@@ -53,7 +53,7 @@ A task that changes anything is done in a separate git worktree, not in the proj
    - **In the current session:** the worktree directory lies outside the project, and `cd` does not persist between commands. So EVERY command is `cd "<worktree>" && …`, files are addressed by absolute paths inside the worktree, and **every agent** gets the line `Worktree: <absolute path>` in its prompt. An agent without that line will stop and ask when there are several worktrees
 3. **End of the task:** after the merge — `scripts/wt-done.sh <name>` (stops dev, frees the port, releases the issue claim, will not delete unsaved work)
 - **A dev server you started only for a check — stop it when done** (`scripts/wt-dev.sh stop`)
-- **Simulators/emulators you boot for tests — shut them down after the run** (`xcrun simctl shutdown <udid>`)
+- **Simulators/emulators you boot for tests — shut them down after the run** (e.g. `xcrun simctl shutdown <udid>`)
 
 ## 🟢 Task size: S or the full procedure
 Two levels only.
