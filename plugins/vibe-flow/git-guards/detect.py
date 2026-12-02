@@ -96,7 +96,7 @@ GG_DEV_READY_WAIT=80
 # really appears on its own; otherwise push becomes impossible.
 GG_REQUIRE_DEV_READY=%(require_ready)s
 
-# Part of the dev process name — so wt-done.sh can kill an orphaned server
+# Part of the dev process name — lets wt-dev.sh recognise an old .wt-dev.pid record (one without .wt-dev.start)
 GG_DEV_PROC_MATCH=%(proc)s
 
 # Plan gate (pre-push, policy read from origin): commits of these types — and

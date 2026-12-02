@@ -33,7 +33,6 @@ GG_PYENV_LIB="$ROOT/scripts/git-guards/pyenv.sh"
 gg_conf_init "$ROOT" || { [ "$?" = 2 ] || echo "🔴 cannot read the repository at $ROOT"; exit 1; }
 GG_PROTECTED=$GG_PROT
 GG_WT_DIR=$(gg_get GG_WT_DIR "")
-GG_DEV_PROC_MATCH=$(gg_get GG_DEV_PROC_MATCH "")   # part of the dev process name, for killing orphans
 
 MAIN=$(git -C "$ROOT" worktree list --porcelain | awk '/^worktree /{print substr($0, 10); exit}')
 WT_BASE="${GG_WT_DIR:-$(dirname "$MAIN")/$(basename "$MAIN")-wt}"
@@ -167,76 +166,19 @@ if [ "$FORCE" != "--force" ]; then
 fi
 
 # ── 2. Stop dev ──────────────────────────────────────────────────────────────
-# Windows (Git Bash): the native dev server (node.exe) is out of reach of MSYS kill,
-# so its whole Windows process tree goes with taskkill. wt-new.sh writes
-# "<windows pid> msys:<msys pid>" (older: one of the two). The launch-time Windows pid
-# goes stale — each exec of the launch chain is a new Windows process under the same
-# msys pid — so the CURRENT one is read from /proc/<msys pid>/winpid. No such /proc
-# entry = the chain has ended = dev is no longer running.
-win_alive() { tasklist //FI "PID eq $1" //NH 2>/dev/null | grep -qw "$1"; }
-stop_dev_windows() {   # $1 = content of .wt-dev.pid
-    local tok msys="" win="" bad=0
-    for tok in $1; do
-        case "$tok" in
-            msys:*) msys=${tok#msys:} ;;
-            *) win=$tok ;;
-        esac
-    done
-    case "$msys$win" in ''|*[!0-9]*) bad=1 ;; esac
-    if [ "$bad" = 1 ]; then
-        echo "  ⚠️  .wt-dev.pid is unreadable — stop the dev server manually"; return
-    fi
-    if [ -n "$msys" ] && [ -d /proc ]; then
-        if [ ! -e "/proc/$msys" ]; then
-            echo "  dev is no longer running"; return
-        fi
-        win=$(cat "/proc/$msys/winpid" 2>/dev/null || true)
-        case "$win" in ''|*[!0-9]*) win="" ;; esac
-    fi
-    if [ -z "$win" ]; then
-        echo "  ⚠️  stop the dev server manually: pid ${msys:-?} (its Windows pid cannot be read)"; return
-    fi
-    if command -v tasklist >/dev/null 2>&1 && ! win_alive "$win"; then
-        echo "  dev is no longer running"
-        return
-    fi
-    taskkill //T //F //PID "$win" >/dev/null 2>&1 || true
-    sleep 1
-    if command -v tasklist >/dev/null 2>&1 && win_alive "$win"; then
-        echo "  ⚠️  stop the dev server manually: Windows pid $win is still running"
-    else
-        echo "  dev stopped (Windows pid $win)"
-    fi
-}
-if [ -f "$DIR/.wt-dev.pid" ] && gg_is_msys; then
-    stop_dev_windows "$(cat "$DIR/.wt-dev.pid" 2>/dev/null || true)"
+# scripts/wt-dev.sh stops only a server whose identity it confirms (.wt-dev.start:
+# pid + start time), together with its whole process group: the old `pkill -P`
+# reached only direct children, and the grandchildren kept the port. A record that
+# points at someone else's process (the pid went to another program long ago) is
+# removed, and that process is left alone — the old stop killed it. On Windows the
+# same check guards `taskkill /T`. --sweep then stops dev launches left in the tree
+# without a record: working directory inside the tree AND a dev command. A `tail -f`
+# of a log in the tree from another terminal is neither, and is no longer killed.
+if [ -f "$ROOT/scripts/wt-dev.sh" ]; then
+    bash "$ROOT/scripts/wt-dev.sh" stop "$DIR" --sweep \
+        || echo "  ⚠️  the dev server may still be running — check it before reusing its port"
 elif [ -f "$DIR/.wt-dev.pid" ]; then
-    PID=$(cat "$DIR/.wt-dev.pid" 2>/dev/null || true)
-    if [ -n "${PID:-}" ] && kill -0 "$PID" 2>/dev/null; then
-        # Kill the whole process tree: a dev server often starts its worker process
-        # separately, and killing only the parent leaves the port taken.
-        pkill -P "$PID" 2>/dev/null || true
-        kill "$PID" 2>/dev/null || true
-        sleep 1
-        kill -0 "$PID" 2>/dev/null && kill -9 "$PID" 2>/dev/null || true
-        echo "  dev stopped (pid $PID)"
-    else
-        echo "  dev is no longer running"
-    fi
-fi
-
-# Safety net: a process whose working directory is this directory but whose pid file is lost.
-# `lsof +D` does not exist on Windows: say so instead of silently doing nothing.
-if [ -n "$GG_DEV_PROC_MATCH" ] && gg_is_msys; then
-    echo "  ⚪️ orphaned dev processes (lsof +D) — not available on Windows; check Task Manager"
-elif [ -n "$GG_DEV_PROC_MATCH" ]; then
-    for p in $(lsof -t +D "$DIR" 2>/dev/null | head -20); do
-        cmd=$(ps -p "$p" -o command= 2>/dev/null || true)
-        case "$cmd" in
-            *"$GG_DEV_PROC_MATCH"*)
-                kill "$p" 2>/dev/null && echo "  killed orphaned dev (pid $p)" || true;;
-        esac
-    done
+    echo "  ⚠️  scripts/wt-dev.sh is missing — dev not stopped (record: $DIR/.wt-dev.pid); reinstall the kit (/vibe-flow:init)"
 fi
 
 # ── 2b. Close this workspace's Orca tabs ─────────────────────────────────────

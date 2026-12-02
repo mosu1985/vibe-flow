@@ -48,8 +48,6 @@ load_conf() {
     GG_WT_DIR=$(gg_get GG_WT_DIR "")
     GG_BRANCH_PREFIX=$(gg_get GG_BRANCH_PREFIX "wt/")
     GG_DEV_CMD=$(gg_get GG_DEV_CMD "")
-    GG_DEV_PORT_BASE=$(gg_get GG_DEV_PORT_BASE 3000)
-    GG_DEV_PORT_ENV=$(gg_get GG_DEV_PORT_ENV PORT)
     GG_DEV_READY_GLOBS=$(gg_get GG_DEV_READY_GLOBS "")
     GG_DEV_READY_WAIT=$(gg_get GG_DEV_READY_WAIT 80)
     GG_FETCH_TIMEOUT=$(gg_get GG_FETCH_TIMEOUT 20)
@@ -731,75 +729,29 @@ fi
 bash "$ROOT/scripts/install-git-guards.sh" >/dev/null
 
 # ── Own dev server on a free port ────────────────────────────────────────────
-# Listening ports: lsof per candidate when present (macOS, most Linux); otherwise
-# ONE snapshot per run — netstat on Windows (Git Bash has no lsof), ss on Linux —
-# and the candidates are checked against it in memory. Nothing to ask: base port.
-LISTEN_TOOL=""; LISTEN_PORTS=" "
-init_port_probe() {
-    local raw=""
-    if command -v lsof >/dev/null 2>&1; then LISTEN_TOOL=lsof; return 0; fi
-    if gg_is_msys && command -v netstat >/dev/null 2>&1; then
-        # A listening TCP socket has the foreign address *:0 — a locale-independent
-        # test (the state column is translated on non-English Windows).
-        raw=$(netstat -ano -p TCP 2>/dev/null | awk '$1 == "TCP" && $3 ~ /:0$/ {print $2}') || raw=""
-    elif command -v ss >/dev/null 2>&1; then
-        raw=$(ss -ltn 2>/dev/null | awk 'NR > 1 {print $4}') || raw=""
-    else
-        return 0
-    fi
-    LISTEN_TOOL=snapshot
-    LISTEN_PORTS=" $(printf '%s\n' "$raw" | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p' | tr '\n' ' ')"
-}
-port_busy() {   # $1 = port
-    case "$LISTEN_TOOL" in
-        lsof) lsof -i:"$1" -sTCP:LISTEN >/dev/null 2>&1 ;;
-        snapshot) case "$LISTEN_PORTS" in *" $1 "*) return 0 ;; esac; return 1 ;;
-        *) return 1 ;;
-    esac
-}
-PORT=""
+# scripts/wt-dev.sh starts it in its own process group and records its identity
+# (.wt-dev.pid as before, plus .wt-dev.start), so wt-done.sh can later stop exactly
+# this server and all its children — and nothing that merely inherited its pid.
+# Its lines go through a file, not a $(…) pipe: nothing the background server may
+# inherit can hold the caller open.
+DEV_INFO=""
 if [ -n "$GG_DEV_CMD" ] && [ "$DEPS_OK" = "0" ]; then
     echo "  ⚠️  dev server not started: packages are not installed (see above)"
+elif [ -n "$GG_DEV_CMD" ] && [ ! -f "$ROOT/scripts/wt-dev.sh" ]; then
+    echo "  ⚠️  dev server not started: scripts/wt-dev.sh is missing — reinstall the kit (/vibe-flow:init)"
 elif [ -n "$GG_DEV_CMD" ]; then
-    PORT="$GG_DEV_PORT_BASE"
-    init_port_probe
-    while port_busy "$PORT"; do PORT=$((PORT+1)); done
-    printf '%s\n' ".wt-dev.pid" \
-        >> "$(git -C "$DIR" rev-parse --git-path info/exclude)"
-
-    # 🔴 THE LAUNCH FORM MATTERS, AND THE OBVIOUS ONE IS WRONG. `cd && nohup … &`
-    # is backgrounded as a whole, the subshell does not exec and WAITS for the server,
-    # holding the calling command's stdout; the pid file gets the wrapper's pid. Here
-    # the redirects apply to the whole subshell, and exec replaces it with the server.
-    # 🔴 The log goes into git's internal directory, NOT the tree: Turbopack watches the
-    # tree, every log line is a "file change" to it → Fast Refresh → the browser reloads
-    # → a new log line. An endless reload loop.
-    DEVLOG="$(git -C "$DIR" rev-parse --absolute-git-dir)/wt-dev.log"
-    ( cd "$DIR" && exec env "$GG_DEV_PORT_ENV=$PORT" nohup sh -c "$GG_DEV_CMD" ) \
-        < /dev/null > "$DEVLOG" 2>&1 &
-    DEV_PID=$!
-    if gg_is_msys; then
-        # Windows: the dev server is a native process (node.exe) that MSYS `kill` does
-        # not reach; wt-done.sh kills its Windows process tree with taskkill. The pid
-        # file holds "<windows pid> msys:<msys pid>". The Windows pid read here is only
-        # the launch-time one: every exec of the chain (env → nohup → sh) is a NEW
-        # Windows process under the SAME msys pid and the old one exits (CI 1.3.0:
-        # the recorded pid was gone while the server ran). So wt-done reads the current
-        # one from /proc/<msys pid>/winpid. Unknown here → "msys:<pid>" alone.
-        WINPID=""; i=0
-        while [ "$i" -lt 20 ]; do
-            WINPID=$(cat "/proc/$DEV_PID/winpid" 2>/dev/null || true)
-            case "$WINPID" in ''|*[!0-9]*) WINPID="" ;; *) break ;; esac
-            sleep 0.1; i=$((i+1))
-        done
-        if [ -n "$WINPID" ]; then echo "$WINPID msys:$DEV_PID" > "$DIR/.wt-dev.pid"; else echo "msys:$DEV_PID" > "$DIR/.wt-dev.pid"; fi
+    DEV_OUT=$(mktemp "${TMPDIR:-/tmp}/wt-dev.XXXXXX")
+    if bash "$ROOT/scripts/wt-dev.sh" start "$DIR" > "$DEV_OUT"; then
+        DEV_INFO=$(cat "$DEV_OUT")
+        DEVLOG=$(printf '%s\n' "$DEV_INFO" | sed -n 's/^  dev log: *//p' | head -1)
     else
-        echo "$DEV_PID" > "$DIR/.wt-dev.pid"
+        echo "  ⚠️  dev server not started (see above)"
     fi
+    rm -f -- "${DEV_OUT:?}"
 
     # Readiness marker: for Next it is the generated .next/types — without them
     # pre-push refuses, and the tree would be useless.
-    if [ -n "$GG_DEV_READY_GLOBS" ]; then
+    if [ -n "$DEV_INFO" ] && [ -n "$GG_DEV_READY_GLOBS" ]; then
         echo "  waiting for readiness ($GG_DEV_READY_GLOBS)…"
         WAITED=0; FOUND=0
         while [ "$WAITED" -lt "$GG_DEV_READY_WAIT" ]; do
@@ -816,8 +768,7 @@ echo
 echo "Done: $DIR"
 echo "  branch:     $BRANCH"
 [ "$ISSUE_SET" = "1" ] && echo "  issue:      #$ISSUE claimed (released by wt-done.sh)"
-[ -n "$PORT" ] && echo "  dev:        http://localhost:$PORT  (pid $(cat "$DIR/.wt-dev.pid" 2>/dev/null))"
-[ -n "$PORT" ] && echo "  dev log:    $DEVLOG"
+[ -n "$DEV_INFO" ] && printf '%s\n' "$DEV_INFO"
 echo
 echo "Commit:  scripts/git-safe-commit.sh --message-file <file> -- <paths>"
 echo "Push:    git push -u origin $BRANCH   (from here)"
