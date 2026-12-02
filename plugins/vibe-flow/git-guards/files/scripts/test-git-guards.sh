@@ -8,7 +8,8 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+# A case that dies half-way still stops the processes it started (tclean, below).
+trap '[ -z "${TPIDS:-}" ] || tclean; rm -rf "$TMP"' EXIT
 # Plans for the plan gate live in a temporary directory: ~/.claude/plans is never touched.
 export GG_PLANS_DIR="$TMP/plans"; mkdir -p "$GG_PLANS_DIR"
 
@@ -662,7 +663,7 @@ echo '{"name":"t","version":"1.0.0"}' > "$D/package.json"; echo '{"lock":1}' > "
 git -C "$D" add -A; git -C "$D" commit -qm deps
 git -C "$D" remote add origin "$DO"; git -C "$D" push -q origin main 2>/dev/null
 mkdir -p "$D/scripts/git-guards" "$D/githooks"
-cp "$ROOT/scripts/wt-new.sh" "$ROOT/scripts/install-git-guards.sh" "$ROOT/scripts/wt-status.sh" "$D/scripts/"
+cp "$ROOT/scripts/wt-new.sh" "$ROOT/scripts/wt-dev.sh" "$ROOT/scripts/install-git-guards.sh" "$ROOT/scripts/wt-status.sh" "$D/scripts/"
 cp "$ROOT"/scripts/git-guards/*.sh "$D/scripts/git-guards/"
 cp "$ROOT/githooks/pre-commit" "$ROOT/githooks/pre-push" "$D/githooks/"
 # Install = a marker, so the test needs neither npm nor the network
@@ -731,7 +732,7 @@ T0=$SECONDS; out=$($TO bash "$D/scripts/wt-new.sh" d5 2>&1); rc=$?; T=$((SECONDS
 kit_copy() {     # $1 = repo: the kit in project layout
     mkdir -p "$1/githooks" "$1/scripts/git-guards" "$1/.claude/hooks"
     cp "$ROOT/githooks/pre-commit" "$ROOT/githooks/pre-push" "$ROOT/githooks/plan-gate.sh" "$ROOT/githooks/prepare-commit-msg" "$1/githooks/"
-    for s in git-safe-commit.sh install-git-guards.sh wt-new.sh wt-done.sh wt-status.sh git-lock.sh git-confirm.sh; do
+    for s in git-safe-commit.sh install-git-guards.sh wt-new.sh wt-done.sh wt-dev.sh wt-status.sh git-lock.sh git-confirm.sh; do
         cp "$ROOT/scripts/$s" "$1/scripts/"
     done
     # every library file: the scripts source the shell helpers (conf.sh and, from
@@ -2748,6 +2749,194 @@ rm -f "$TMP/pf-python-ran"
 env PATH="$PFS:$PATH" CLAUDE_PROJECT_DIR="$PE" bash "$CH/post-edit-tests.sh" < "$TMP/pf-ts.json" >/dev/null 2>&1
 [ -e "$TMP/pf-python-ran" ] && ok "post-edit-tests.sh: Edit of C:\\Users\\x\\a.ts (in the mask) — Python does start (control)" || bad "post-edit-tests.sh: escaped .ts control" "python did not run"
 
+# ── wt-dev.sh / wt-done: the dev server stops whole, and nothing else does ───
+# Every signal in these cases goes to a process the case itself started: cleanup
+# re-reads the start time and kills only a pid that still has the recorded one.
+palive() { local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1; case "$s" in ""|Z*) return 1 ;; esac; return 0; }
+plst() { LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' '_'; }
+# Detached: started by us, but not our child — a dead one leaves no zombie that looks alive.
+spawn() { ( "$@" </dev/null >/dev/null 2>&1 & echo $! ); }
+TPIDS=""
+track() { local p l; for p in "$@"; do [ -n "$p" ] || continue; l=$(plst "$p"); [ -n "$l" ] && TPIDS="$TPIDS $p:$l"; done; }
+tclean() {
+    local e p
+    for e in $TPIDS; do p=${e%%:*}; [ "$(plst "$p")" = "${e#*:}" ] && kill -9 "$p" 2>/dev/null; done
+    TPIDS=""
+}
+wfile() { local i=0; while [ ! -s "$1" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; [ -s "$1" ]; }
+port_free() { "$PYBIN" -c 'import socket, sys; s = socket.socket(); s.settimeout(1); sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) else 1)' "$1"; }
+
+if [ "$IS_WIN" != 1 ]; then
+    # Process groups, ps -o lstart and signals are the POSIX model; the Windows model
+    # (taskkill, /proc/<msys pid>) has its own cases in the native-Windows block below.
+    echo "== wt-dev.sh / wt-done: the dev server stops whole, and nothing else does =="
+    DS="$TMP/ds"; DSO="$TMP/ds-out"; mkdir -p "$DSO"
+    mkrepo "$DS"; kit_copy "$DS"
+    cat > "$DS/fakedev.sh" <<'DEV'
+#!/bin/sh
+# A stand-in dev server: leader → child → grandchild; pids into $1/<tree name>/.
+# $1/mode: plain (default) | c7 (the worker ignores TERM) | listen (python on $PORT)
+d="$1/${PWD##*/}"; mkdir -p "$d"
+echo $$ > "$d/leader"
+case "$(cat "$1/mode" 2>/dev/null)" in
+    c7)     sh -c 'trap "" TERM; echo $$ > "$1/worker"; while :; do sleep 1; done' sh "$d" & ;;
+    listen) python3 -c 'import os, socket, time; s = socket.socket(); s.bind(("127.0.0.1", int(os.environ["PORT"]))); s.listen(5); time.sleep(300)' & ;;
+    *)      sh -c 'sleep 300 & echo $! > "$1/grandchild"; wait' sh "$d" & ;;
+esac
+echo $! > "$d/child"
+wait
+DEV
+    printf 'GG_DEV_CMD="sh fakedev.sh %s"\nGG_DEV_PORT_BASE=39400\nGG_DEV_PROC_MATCH=fakedev\n' "$DSO" > "$DS/.gitguards.conf"
+    nh -C "$DS" add -A; nh -C "$DS" commit -qm fakedev
+    dsw() { env PATH="$GHB:$PATH" "$@"; }                 # orca stub: wt-done must not touch a real Orca
+    wdev() { dsw bash "$DS/scripts/wt-dev.sh" "$@" 2>&1; }
+    dstree() { nh -C "$DS" worktree add -q "$TMP/ds-wt/$1" -b "wt/$1" >/dev/null 2>&1; }
+    ds_pids() { cat "$DSO/$1/leader" "$DSO/$1/child" "$DSO/$1/grandchild" 2>/dev/null | tr '\n' ' '; }
+    anyalive() { local p; for p in "$@"; do palive "$p" && return 0; done; return 1; }
+
+    # 🔴 red before wt-dev.sh: wt-done's `pkill -P` reached only the children
+    out=$(dsw $TO bash "$DS/scripts/wt-new.sh" g1 2>&1)
+    if wfile "$DSO/g1/grandchild"; then
+        P3=$(ds_pids g1); track $P3
+        out2=$(dsw $TO bash "$DS/scripts/wt-done.sh" g1 --force 2>&1)
+        # shellcheck disable=SC2086
+        if anyalive $P3; then bad "wt-done: the dev server's grandchild is stopped too" "still alive among $P3: $out2"
+        else ok "wt-done: leader, child and grandchild of the dev server are all gone"; fi
+    else
+        bad "wt-done: the dev server's grandchild is stopped too" "fixture: the fake dev never started: $out"
+    fi
+    tclean
+
+    # 🔴 red before wt-dev.sh: the old stop killed whatever held the recorded pid
+    dstree g2
+    SL=$(spawn "$PYBIN" -c 'import os, sys; os.setsid(); os.chdir(sys.argv[1]); os.execvp("sleep", ["sleep", "300"])' "$TMP/ds-wt/g2")
+    sleep 0.3; track "$SL"
+    echo "$SL" > "$TMP/ds-wt/g2/.wt-dev.pid"; echo "$SL 1000000000" > "$TMP/ds-wt/g2/.wt-dev.start"
+    out=$(dsw $TO bash "$DS/scripts/wt-done.sh" g2 --force 2>&1)
+    palive "$SL" && ok "wt-done: a live process under a stale pid (other start time, own group, cwd in the tree) is left alone" \
+        || bad "wt-done: stale pid" "pid $SL was killed: $out"
+    tclean
+
+    # wt-new: the record keeps its format; the identity goes next to it (C17); a second start is a no-op (C18)
+    out=$(dsw $TO bash "$DS/scripts/wt-new.sh" g3 2>&1); G3="$TMP/ds-wt/g3"
+    wfile "$DSO/g3/grandchild"; track $(ds_pids g3)
+    PID=$(cat "$G3/.wt-dev.pid" 2>/dev/null)
+    SP=""; SE=""; read -r SP SE _ < "$G3/.wt-dev.start" 2>/dev/null
+    EXP=$("$PYBIN" -c 'import sys, time; print(int(time.mktime(time.strptime(" ".join(sys.argv[1].split("_")).strip(), "%a %b %d %H:%M:%S %Y"))))' "$(plst "$PID")" 2>/dev/null)
+    if [ "$(wc -w < "$G3/.wt-dev.pid" | tr -d ' ')" = 1 ] && palive "$PID" && [ "$SP" = "$PID" ] && [ -n "$EXP" ] && [ "$SE" = "$EXP" ] \
+       && [ "$(ps -o pgid= -p "$PID" | tr -d ' ')" = "$PID" ] && echo "$out" | grep -q 'dev:        http://localhost:394'; then
+        ok "wt-new: .wt-dev.pid holds one live pid (cat works as before), .wt-dev.start = pid + its start, own process group"
+    else
+        bad "wt-new: dev record" "pid=$PID start=$SP $SE expected=$EXP pgid=$(ps -o pgid= -p "$PID" 2>/dev/null): $out"
+    fi
+    [ -z "$(git -C "$G3" status --porcelain 2>&1)" ] && ok "wt-new: .wt-dev.pid and .wt-dev.start stay out of git status" \
+        || bad "wt-new: record files in git status" "$(git -C "$G3" status --porcelain 2>&1)"
+    LEADER=$(cat "$DSO/g3/leader")
+    out=$(wdev start "$G3"); rc=$?
+    [ $rc -eq 0 ] && echo "$out" | grep -q 'already running' && [ "$(cat "$G3/.wt-dev.pid")" = "$PID" ] \
+        && [ "$(cat "$DSO/g3/leader")" = "$LEADER" ] && [ "$(cat "$G3/.wt-dev.start")" = "$SP $SE" ] \
+        && ok "wt-dev start on a running server: its status, rc 0, no second server, record untouched (C18)" \
+        || bad "wt-dev start twice" "rc=$rc $out"
+    out=$(wdev status "$G3"); rc=$?
+    [ $rc -eq 0 ] && echo "$out" | grep -q "pid $PID" && ok "wt-dev status: running, pid" || bad "wt-dev status" "rc=$rc $out"
+    P3=$(ds_pids g3)
+    out=$(wdev stop "$G3"); rc=$?
+    # shellcheck disable=SC2086
+    [ $rc -eq 0 ] && ! anyalive $P3 && [ ! -e "$G3/.wt-dev.pid" ] && [ ! -e "$G3/.wt-dev.start" ] \
+        && ok "wt-dev stop: the whole group is gone, both record files removed" || bad "wt-dev stop" "rc=$rc alive among $P3: $out"
+    out=$(wdev status "$G3"); rc=$?
+    [ $rc -ne 0 ] && echo "$out" | grep -q 'not running' && ok "wt-dev status after stop: not running, rc != 0" || bad "wt-dev status after stop" "rc=$rc $out"
+    tclean
+
+    # start → start → stop with a server that really listens: one server, port free after (C18)
+    T="$TMP/ds-wt/t"; dstree t
+    echo listen > "$DSO/mode"
+    o1=$(wdev start "$T"); PORT1=$(printf '%s\n' "$o1" | sed -n 's#.*localhost:\([0-9][0-9]*\).*#\1#p' | head -1)
+    wfile "$DSO/t/child"; P1=$(cat "$T/.wt-dev.pid" 2>/dev/null); track "$P1" "$(cat "$DSO/t/child")"
+    i=0; while [ -n "$PORT1" ] && port_free "$PORT1" && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+    o2=$(wdev start "$T")
+    if [ -n "$PORT1" ] && ! port_free "$PORT1" && [ "$(cat "$T/.wt-dev.pid")" = "$P1" ] && echo "$o2" | grep -q 'already running' \
+       && port_free "$((PORT1 + 1))"; then
+        ok "start → start: one listening server, the second start launched nothing"
+    else
+        bad "start → start" "port=$PORT1 pid=$P1/$(cat "$T/.wt-dev.pid") $o1 | $o2"
+    fi
+    o3=$(wdev stop "$T")
+    [ -n "$PORT1" ] && port_free "$PORT1" && ! palive "$P1" && ok "→ stop: the port is free" || bad "start → start → stop" "port=$PORT1 $o3"
+    rm -f "$DSO/mode"; rm -rf "$DSO/t"; tclean
+
+    # a dead pid: no error, record removed
+    echo "$(dead_pid)" > "$T/.wt-dev.pid"
+    out=$(wdev stop "$T"); rc=$?
+    [ $rc -eq 0 ] && [ ! -e "$T/.wt-dev.pid" ] && echo "$out" | grep -q 'no longer running' \
+        && ok "wt-dev stop: dead pid — no error, record removed" || bad "wt-dev stop: dead pid" "rc=$rc $out"
+
+    # someone else's live process under the recorded pid: left alone, BOTH files removed
+    SL=$(spawn "$PYBIN" -c 'import os, sys; os.setsid(); os.chdir(sys.argv[1]); os.execvp("sleep", ["sleep", "300"])' "$T")
+    sleep 0.3; track "$SL"
+    echo "$SL" > "$T/.wt-dev.pid"; echo "$SL 1000000000" > "$T/.wt-dev.start"
+    out=$(wdev stop "$T")
+    palive "$SL" && [ ! -e "$T/.wt-dev.pid" ] && [ ! -e "$T/.wt-dev.start" ] \
+        && ok "wt-dev stop: pid reused by another process (own group, cwd in the tree) — left alone, both files removed" \
+        || bad "wt-dev stop: reused pid" "$out"
+    tclean
+
+    # an older record (no .wt-dev.start) whose pid belongs to a process started AFTER it (S6)
+    mkdir -p "$TMP/ds-late"
+    printf 'sleep 300 &\necho $! > "%s"\nwait\n' "$DSO/late-child" > "$TMP/ds-late/fakedev-late.sh"
+    LATE=$(spawn sh -c 'cd "$1" && exec sh "$2"' x "$T" "$TMP/ds-late/fakedev-late.sh")
+    wfile "$DSO/late-child"; track "$LATE" "$(cat "$DSO/late-child")"
+    echo "$LATE" > "$T/.wt-dev.pid"
+    touch -t "$("$PYBIN" -c 'import time; print(time.strftime("%Y%m%d%H%M", time.localtime(time.time() - 3600)))')" "$T/.wt-dev.pid"
+    out=$(wdev stop "$T")
+    palive "$LATE" && [ ! -e "$T/.wt-dev.pid" ] \
+        && ok "wt-dev stop: older record, process started after it — left alone (its command looks like dev), record removed" \
+        || bad "wt-dev stop: late process under an older record" "$out"
+    rm -f "$DSO/late-child"; tclean
+
+    # an older record pointing at a real dev (the way an agent's restart writes it): stopped,
+    # with no .wt-dev.start and with one left for another pid
+    for variant in none other; do
+        rm -rf "$DSO/t"
+        AG=$(spawn sh -c 'cd "$1" && exec env PORT=39490 nohup sh -c "$2"' x "$T" "sh fakedev.sh $DSO")
+        wfile "$DSO/t/grandchild"; PT=$(ds_pids t); track $PT
+        echo "$AG" > "$T/.wt-dev.pid"
+        if [ "$variant" = other ]; then echo "$(dead_pid) 1000000000" > "$T/.wt-dev.start"; else rm -f "$T/.wt-dev.start"; fi
+        out=$(wdev stop "$T"); rc=$?
+        # shellcheck disable=SC2086
+        [ $rc -eq 0 ] && ! anyalive $PT && [ ! -e "$T/.wt-dev.pid" ] && [ ! -e "$T/.wt-dev.start" ] \
+            && ok "wt-dev stop: older record of a real dev (.wt-dev.start: $variant) — the dev and its children stopped" \
+            || bad "wt-dev stop: older record of a real dev ($variant)" "rc=$rc alive among $PT: $out"
+        tclean
+    done
+
+    # the leader exits on TERM, a worker ignores it → KILL after the identity check (C7)
+    rm -rf "$DSO/t"; echo c7 > "$DSO/mode"
+    out=$(wdev start "$T"); wfile "$DSO/t/worker"
+    L7=$(cat "$DSO/t/leader" 2>/dev/null); W7=$(cat "$DSO/t/worker" 2>/dev/null); track "$L7" "$W7"
+    out=$(wdev stop "$T"); rc=$?
+    [ $rc -eq 0 ] && [ -n "$W7" ] && ! palive "$L7" && ! palive "$W7" \
+        && ok "wt-dev stop: a worker that ignores TERM gets KILL after the leader is gone (C7)" || bad "wt-dev stop: TERM-proof worker" "rc=$rc leader=$L7 worker=$W7: $out"
+    rm -f "$DSO/mode"; rm -rf "$DSO/t"; tclean
+
+    # a record that names this script's own parent: never signalled
+    out=$(sh -c 'cd "$1" && echo $$ > .wt-dev.pid && bash "$2" stop "$1"; echo "survived rc=$?"' fakedev-parent "$T" "$DS/scripts/wt-dev.sh" 2>&1)
+    echo "$out" | grep -q 'survived rc=0' && echo "$out" | grep -q 'parents' && [ ! -e "$T/.wt-dev.pid" ] \
+        && ok "wt-dev stop: its own parent (cwd in the tree, dev-like command) is left alone" || bad "wt-dev stop: own parent" "$out"
+
+    # wt-done --sweep (C6): an orphaned dev in the tree stops; `tail -f` of a log in the tree does not
+    dstree sw; SW="$TMP/ds-wt/sw"; mkdir -p "$SW/.next"; : > "$SW/.next/fakedev.log"
+    TL=$(spawn sh -c 'cd "$1" && exec tail -f "$2"' x "$TMP" "$SW/.next/fakedev.log")
+    OR=$(spawn sh -c 'cd "$1" && exec sh -c "$2"' x "$SW" "sh fakedev.sh $DSO")
+    wfile "$DSO/sw/grandchild"; PO=$(ds_pids sw); track "$TL" $PO
+    out=$(dsw $TO bash "$DS/scripts/wt-done.sh" sw --force 2>&1)
+    palive "$TL" && ok "wt-done: tail -f of a log in the tree, run from outside it, is left alone (C6)" || bad "wt-done: tail -f killed" "$out"
+    # shellcheck disable=SC2086
+    ! anyalive $PO && echo "$out" | grep -q 'orphaned dev' \
+        && ok "wt-done: an orphaned dev launch with cwd in the tree (no record) is stopped with its children" || bad "wt-done: orphaned dev" "alive among $PO: $out"
+    tclean
+fi
+
 if [ "$IS_WIN" = 1 ]; then
     echo "== native Windows only: interpreters, path forms, 8.3 / ADS, processes =="
     WM="$TMP/win-main"; WWT="$TMP/win-main-wt"
@@ -2818,6 +3007,63 @@ EOF
     else
         ok "wt-done: the native dev server process is gone"
     fi
+    # wt-dev.sh stop on Windows: taskkill only for a confirmed identity (C15, S9)
+    wst() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 0; s=${s##*") "}; set -- $s; [ $# -ge 20 ] && shift 19 && echo "$1"; }
+    wkids() { local d; for d in /proc/[0-9]*; do [ "$(cat "$d/ppid" 2>/dev/null)" = "$1" ] && echo "${d#/proc/}"; done; }
+    wdv() { bash "$DV/scripts/wt-dev.sh" "$@" 2>&1; }
+    WTW="$TMP/dv-wt/wtw"; nh -C "$DV" worktree add -q "$WTW" -b wt/wtw >/dev/null 2>&1
+    SW=$(spawn sh -c 'cd "$1" && exec sleep 300' x "$TMP"); sleep 1
+    echo "$(cat "/proc/$SW/winpid" 2>/dev/null) msys:$SW" > "$WTW/.wt-dev.pid"; echo "$SW $(wst "$SW")" > "$WTW/.wt-dev.start"
+    out=$(wdv stop "$WTW")
+    [ -e "/proc/$SW" ] && [ ! -e "$WTW/.wt-dev.pid" ] && [ ! -e "$WTW/.wt-dev.start" ] \
+        && ok "wt-dev stop (Windows): msys:<pid> of a process working outside the tree — left alone, record removed" \
+        || bad "wt-dev stop (Windows): cwd outside the tree" "$out"
+    kill -9 "$SW" 2>/dev/null
+    # the same msys pid, started BEFORE the recorded launch: the number was reused
+    SW=$(spawn sh -c 'cd "$1" && exec sleep 300' x "$WTW"); sleep 1
+    echo "$(cat "/proc/$SW/winpid" 2>/dev/null) msys:$SW" > "$WTW/.wt-dev.pid"; echo "$SW $(( $(wst "$SW") + 1000 ))" > "$WTW/.wt-dev.start"
+    out=$(wdv stop "$WTW")
+    [ -e "/proc/$SW" ] && [ ! -e "$WTW/.wt-dev.pid" ] && [ ! -e "$WTW/.wt-dev.start" ] \
+        && ok "wt-dev stop (Windows): msys:<pid> in the tree that started before the record — left alone, record removed" \
+        || bad "wt-dev stop (Windows): start time before the record" "$out"
+    kill -9 "$SW" 2>/dev/null
+    printf 'echo $$ > "%s"\n' "$TMP/ib.pid" > "$TMP/ib.rc"; rm -f "$TMP/ib.pid"
+    IBSH=$(spawn sh -c 'cd "$1" && sleep 300 | bash --rcfile "$2" -i' x "$WTW" "$TMP/ib.rc")
+    i=0; while [ ! -s "$TMP/ib.pid" ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
+    IB=$(cat "$TMP/ib.pid" 2>/dev/null)
+    if [ -n "$IB" ]; then
+        echo "$(cat "/proc/$IB/winpid" 2>/dev/null) msys:$IB" > "$WTW/.wt-dev.pid"; echo "$IB $(wst "$IB")" > "$WTW/.wt-dev.start"
+        out=$(wdv stop "$WTW")
+        [ -e "/proc/$IB" ] && [ ! -e "$WTW/.wt-dev.pid" ] \
+            && ok "wt-dev stop (Windows): an interactive bash in the tree, not our parent — left alone (S9)" \
+            || bad "wt-dev stop (Windows): interactive bash" "$out"
+    else
+        bad "wt-dev stop (Windows): interactive bash" "fixture: the shell never wrote its pid"
+    fi
+    for p in $IB $(wkids "$IBSH") $IBSH; do kill -9 "$p" 2>/dev/null; done
+    # a real dev with its record bent three ways: never taskkill'ed, record removed
+    out=$($TO bash "$DV/scripts/wt-new.sh" dv2 2>&1); DV2="$TMP/dv-wt/dv2"
+    i=0; while [ ! -s "$DV2/devpid.txt" ] && [ $i -lt 75 ]; do sleep 0.2; i=$((i+1)); done
+    DEVPID=$(cat "$DV2/devpid.txt" 2>/dev/null); REC=$(cat "$DV2/.wt-dev.pid" 2>/dev/null); MS=${REC##*msys:}
+    if [ -n "$DEVPID" ] && [ -s "$DV2/.wt-dev.start" ]; then
+        for variant in other-pid no-start bare-windows-pid; do
+            case "$variant" in
+                other-pid)        echo "$REC" > "$DV2/.wt-dev.pid"; echo "$((MS + 1)) 1" > "$DV2/.wt-dev.start" ;;
+                no-start)         echo "$REC" > "$DV2/.wt-dev.pid"; rm -f "$DV2/.wt-dev.start" ;;
+                bare-windows-pid) echo "$DEVPID" > "$DV2/.wt-dev.pid"; rm -f "$DV2/.wt-dev.start" ;;
+            esac
+            out=$(wdv stop "$DV2")
+            if tasklist //FI "PID eq $DEVPID" //NH 2>/dev/null | grep -qw "$DEVPID" && echo "$out" | grep -q 'stop the dev server manually' \
+               && [ ! -e "$DV2/.wt-dev.pid" ]; then
+                ok "wt-dev stop (Windows): record without a confirmed identity ($variant) — 'stop manually', not killed, record removed"
+            else
+                bad "wt-dev stop (Windows): $variant" "$out"
+            fi
+        done
+    else
+        bad "wt-dev stop (Windows): unconfirmed records" "fixture: dev or .wt-dev.start missing: $out"
+    fi
+    [ -n "$DEVPID" ] && taskkill //F //T //PID "$DEVPID" >/dev/null 2>&1
 fi
 
 # Project tests: scripts/git-guards/test-local-*.sh. They are added by the project
