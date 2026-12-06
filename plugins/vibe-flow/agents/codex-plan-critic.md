@@ -264,9 +264,8 @@ From the project root (the plan's `Repository:` line names another repository �
 
 ```bash
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-EFFORT=xhigh   # round 1; rounds 2–3: high
 codex exec -s read-only -C "$ROOT" \
-  -c model_reasoning_effort="$EFFORT" \
+  -c model_reasoning_effort=high \
   --output-schema "${CLAUDE_PLUGIN_ROOT}/skills/plan-mode-review/codex-critic-schema.json" \
   -o "$OUT" \
   - < "${OUT%.json}-prompt.txt" > "${OUT%.json}.log" 2>&1
@@ -274,7 +273,7 @@ echo "rc=$?"
 ```
 
 - `-s read-only` — mandatory
-- Effort: **round 1 — `xhigh`**, the full review that finds most of the real defects; **rounds 2–3 — `high`**, a re-check. A measurement over 26 plans: at `xhigh` in every round the critic raised 6.2 blocking findings per run instead of 1.8 and no plan converged, while its rounds 2–3 found 3% real defects. **The model is not pinned:** it is taken from `~/.codex/config.toml`, so the critic moves to a new model together with Codex
+- Effort: **`high` in every round**, never `xhigh`. A measurement over 26 plans: at `xhigh` in every round the critic raised 6.2 blocking findings per run instead of 1.8 and no plan converged, while its rounds 2–3 found 3% real defects. Round 1 moved to `high` too: over two weeks of real plans an `xhigh` run cost about 2.5M Codex tokens against 1.4M at `high` and ate about 70% of the weekly Codex limit, which ran out before the week ended. **The model is not pinned:** it is taken from `~/.codex/config.toml`, so the critic moves to a new model together with Codex
 - `-` reads the prompt from stdin: the plan does not end up in argv and does not leak into shell history
 - Project is not a git repository → add `--skip-git-repo-check`
 - ⏱ The run takes minutes: call Bash with `timeout: 600000`. Hitting the timeout means "critic unavailable", not a reason to trim the plan
@@ -287,12 +286,12 @@ Codex is launched from the project root and reads `AGENTS.md` itself — do not 
 With `RUNNER`, `CHAT`, `ROOT`, `OUT` from the check (paste them literally):
 
 ```bash
-<RUNNER> <CHAT> --root "<ROOT>" --effort "xhigh" --prompt-file "<OUT without .json>-prompt.txt" --out "<OUT>"
+<RUNNER> <CHAT> --root "<ROOT>" --effort "high" --prompt-file "<OUT without .json>-prompt.txt" --out "<OUT>"
 ```
 
 - 🔴 **One simple command, exactly in this shape.** The runner path first and unquoted, the chat number right after it: the Dev tab's sandbox lets out only `<runner> <chat> …`, so anything in front of it, or the chat anywhere else, does not match. No pipes, `;`, `&&`, redirects, `$VAR` or `$(…)`; paths in double quotes; no `echo rc=$?` — read the exit code from the Bash result
 - ⏱ Bash `timeout: 600000`
-- Effort: the same rule as above — round 1 `xhigh`, rounds 2–3 `high`
+- Effort: the same rule as above — `high` in every round
 - No `.log` file in this mode: the diagnostics is the runner's stderr in the Bash result
 
 | Exit code | What to do |
@@ -301,13 +300,10 @@ With `RUNNER`, `CHAT`, `ROOT`, `OUT` from the check (paste them literally):
 | 3 | `⚪️ Critic not installed` (the runner found no Codex). **Finish.** |
 | 2, 4, 5, 124 or any other | `❌ Critic unavailable: <the runner's stderr, as is>`. **Finish.** |
 
-stderr says the model does not support `xhigh` → run the same command once more with `--effort "high"` — the same runner, chat and paths, never `codex exec` — and put `high (the model does not support xhigh)` in the report's **Effort:** line.
-
 ### ⚠️ Common failure causes
 
 - **400 "The '<model>' model is not supported when using Codex with a ChatGPT account"** — the model from `~/.codex/config.toml` is unavailable when logged in with a ChatGPT account. The user fixes it: change `model` in the config to one available to their account, or log in with an API key (`printenv OPENAI_API_KEY | codex login --with-api-key` — the key from the environment, not in argv). **Do not substitute** the model yourself — return `❌ Critic unavailable` with this text and the hint
 - **401 / "not logged in" / expired session** — `codex login`
-- **400 about an unsupported `reasoning_effort` / `xhigh`** — the model does not support `xhigh`. Run the same command once more with `-c model_reasoning_effort=high` and put `high (the model does not support xhigh)` in the report's **Effort:** line
 - **Plan Mode does not let you write even to a temp folder** — Codex cannot write `-o`, and you cannot write the prompt. Return `❌ Critic unavailable: Plan Mode blocks writing to a temp folder` and a hint to the main session: run the critic right after `ExitPlanMode` and BEFORE the first code edit, without asking the user (they always agree; the gate guards the start of implementation, not the exit from the plan)
 
 ## 3️⃣ Step 3 — validate the answer
@@ -328,7 +324,7 @@ Short: the main session reads every finding from the JSON file, so the report do
 ```
 🧑‍⚖️ Codex, round N: ✅ pass / ❌ fail — score X.X/10, blocking N (C1, C4: high; C2: critical)
 Previous: C1 closed · C3 open · C5 rejection disputed        ← rounds 2–3 only
-Model <from ~/.codex/config.toml, the log, or the runner's "codex-critic: ok, model …" line> · effort <actual: xhigh / high / high (the model does not support xhigh)>
+Model <from ~/.codex/config.toml, the log, or the runner's "codex-critic: ok, model …" line> · effort high
 ⚠️ The plan and code fragments were sent to an external provider (OpenAI)   ← round 1 only
 ⚠️ <consistency notes from step 3, one per line, if any>
 JSON: <the answer file path>

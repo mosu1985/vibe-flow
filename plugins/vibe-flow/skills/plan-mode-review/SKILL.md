@@ -145,7 +145,7 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
 
 ## CODEX CRITIC RULE
 
-**Why:** Claude reviewers are a single model checking itself. An external critic on a different model (Codex CLI; the model comes from the user's `~/.codex/config.toml`; reasoning effort `xhigh` in round 1, `high` in the re-check rounds) catches what Claude has a blind spot for: its own architectural habits and whatever already "looks right".
+**Why:** Claude reviewers are a single model checking itself. An external critic on a different model (Codex CLI; the model comes from the user's `~/.codex/config.toml`; reasoning effort `high` in every round) catches what Claude has a blind spot for: its own architectural habits and whatever already "looks right".
 
 **The critic is optional to install but mandatory if installed.** `vibe-flow:codex-plan-critic` checks for its presence itself as the first step and returns one of three outcomes:
 
@@ -156,7 +156,7 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
 | A short report with `JSON: <path>` | The critic ran | Read the findings from that JSON file and go through each one (below) |
 
 - **Give the wrapper exact file paths:** `Answer file: <scratchpad>/codex-<plan name>-r<N>-<time>.json` (unique per run, so a re-planned iteration never reads an older round's answer) and, from round 2, `Previous answer: <the previous round's path>`. Handle the wrapper's explicit outcome first (`⚪️ not installed`, `❌ unavailable`); only after a run that was actually launched does "no fresh file at the answer path" mean `❌ Critic unavailable`
-- **Effort:** round 1 runs at `xhigh` (the full review), rounds 2–3 at `high` (a re-check, see PLAN GATE RULE). The wrapper reports the effort that actually ran
+- **Effort:** `high` in every round, round 1 included (see PLAN GATE RULE). The wrapper reports the effort that actually ran
 - **Codex runner:** in a session with `TGA_CODEX_RUNNER` in the process environment (the tg-assistant Dev tab), the critic switches to runner mode by itself and calls that runner instead of `codex exec`; do not name a runner in its prompt, it takes it only from the environment. The plan file and the answer file come from the session rules (for the Dev tab: the chat folder)
 - 🔴 **The main session writes the critic's section into the plan itself:** `## 🧑‍⚖️ External Codex review` — per round: verdict, score, blocking IDs, statuses of the previous findings; the decisions go into `## 🧾 Review decisions`. The wrapper's report is short now, and the `plan-approved` hook gives the approval mark only to a plan with a `## … Codex` section (or the `| Codex` row with its marker)
 - 🔴 **Critic unavailable ≠ critic satisfied.** A Codex that is installed but crashed is neither "passed" nor "not installed". It is a stop with a question to the user
@@ -223,7 +223,7 @@ The plan goes to implementation when **no open `critical` and `high` findings re
 
 **Why re-check mode, not a fresh review and not "only the changes".** A measurement over 68 real plans: almost half of the security reviewer's runs were rounds 2–4, each re-reading the whole plan at full price and adding about three hundred new medium/low findings, which block nothing but feed the next round. Cutting a round down to "only the changed parts" is not safe either: almost half of that reviewer's unique blocking findings came from rounds 2–4. So a re-check keeps hunting blockers across the whole plan and drops only the low-severity noise.
 
-**Why the critic re-checks too, at `high`.** The same measurement idea on 26 plans (November 2026), after the critic moved to `xhigh` in every round: 6.2 blocking findings per run instead of 1.8, a passing round on 1 plan in 31 instead of 28 in 45, and rounds 2–3 of the critic yielded 3% real defects — the rest were rare edge cases, procedure, and mechanisms the plan had added to fix the critic's own earlier findings. Round 1 found 45 of the 53 real defects.
+**Why the critic re-checks too, at `high`.** The same measurement idea on 26 plans (November 2026), after the critic moved to `xhigh` in every round: 6.2 blocking findings per run instead of 1.8, a passing round on 1 plan in 31 instead of 28 in 45, and rounds 2–3 of the critic yielded 3% real defects — the rest were rare edge cases, procedure, and mechanisms the plan had added to fix the critic's own earlier findings. Round 1 found 45 of the 53 real defects. Round 1 itself runs at `high` as well: an `xhigh` run cost almost twice the Codex tokens of a `high` one and used up the weekly Codex limit before the week ended.
 
 🔴 **The limit is 3 rounds, hard.** A fourth round is forbidden — it burns tokens on a non-converging argument. After the third round:
 - **Every blocking finding accepted and folded, or rejected with a fact** → the gate passes **without a question**, with the note "round-3 fixes not re-checked by the critic" on the `Gate:` line. Users chose "accept the fixes and go" 21 times out of 26 when asked
