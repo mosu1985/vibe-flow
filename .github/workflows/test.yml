@@ -67,6 +67,9 @@ jobs:
       - name: Plan size check
         run: python3 plugins/vibe-flow/scripts/test_plan_size.py
 
+      - name: Agent model guard check
+        run: python3 plugins/vibe-flow/hooks/test_agent_model_guard.py
+
       - name: Guard latency (informational, never fails)
         working-directory: plugins/vibe-flow/git-guards
         run: |
