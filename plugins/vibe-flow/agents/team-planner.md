@@ -91,7 +91,8 @@ Determine a file's **area** from the project layout in `CLAUDE.md`, not from gue
 | Task type | subagent_type | Model | Effort | Why |
 |---|---|---|---|---|
 | DB migration, access policies (RLS and equivalents), backfill | `vibe-flow:senior-backend-engineer` | opus | high | an error hits live data |
-| Complex business logic, authorization, money, external APIs | `vibe-flow:senior-backend-engineer` | opus | high | non-obvious semantics, silent errors |
+| Authorization, money, external APIs, encryption | `vibe-flow:senior-backend-engineer` | opus | high | non-obvious semantics, silent errors |
+| Business logic the plan already specifies (files, functions, behavior, a reference) | `general-purpose` | sonnet | high | the decisions are made, only the code is left |
 | API route / handler: simple CRUD from a reference | `general-purpose` | sonnet | high | a reference file exists |
 | UI component / page from a reference | `general-purpose` | sonnet | high | a reference file exists |
 | Repetitive edits across N files from a template | `general-purpose` | sonnet | medium | the same edit, reference given |
@@ -102,13 +103,15 @@ Determine a file's **area** from the project layout in `CLAUDE.md`, not from gue
 
 If the project has stack packages installed (for example, `vibe-flow-supabase`, `vibe-flow-vercel`) and one of them has an agent for the task, use it, with the package prefix.
 
-**Model criteria:**
+**Model criteria — sonnet is the default for code:**
 - **haiku**: mechanical work with a clear algorithm: translations, reading a schema, search.
-- **sonnet**: work **from a ready reference**: UI, simple APIs, repetitive edits. No reference means it is no longer a sonnet job.
-- **opus**: complex logic, security, architectural decisions.
+- **sonnet**: any code whose prompt names the files, the functions and the expected behavior, plus a reference file to follow. The approved plan has already made the decisions; the agent only writes the code. This covers UI, APIs, business logic, tests and repetitive edits.
+- **opus**: only the "always opus" classes below, or a step where the plan leaves a real design decision open (name the decision in "Why this model").
+
+🔴 **One risky step does not pull a whole stream onto opus.** A stream that mixes a migration with UI and API work is split: the risky step goes to its own opus agent, the rest to sonnet (within the 5-agent limit; if the limit forbids the split, the stream stays opus). Why: in a measurement over two weeks of real crews about 90% of coding agents ran on opus, while about 40% of their prompts touched none of the classes below — prompts already as precise as a sonnet job needs.
 
 🔴 **Always opus, even if the task looks simple.** Here an error is expensive and silent, and "simplicity" is deceptive:
-- **access rights, authorization, data isolation between users/organizations, RLS policies, fail-closed**: a missed filter breaks nothing visible, it silently exposes other people's data;
+- **access rights, authorization, data isolation between users/organizations, RLS policies, fail-closed, encryption, signatures and secrets**: a missed filter breaks nothing visible, it silently exposes other people's data;
 - **money**: payments, finance, taxes, balances, salaries, any amounts and rounding;
 - **integrations with external systems**: third-party APIs, accounting systems, banks, telephony, voice/LLM agents talking to live users. A foreign API has its own field semantics, and a predicate on the wrong field once passed nine rounds of plan review and reached production;
 - **DB migrations, backfills and any irreversible data operations**;
@@ -116,7 +119,7 @@ If the project has stack packages installed (for example, `vibe-flow-supabase`, 
 
 **Effort criteria:** `high` is the default for code; `medium` for mechanical work from a rigid reference; `low` for translations and search; `xhigh` only for opus on the plan's most complex logic, **at most one agent per plan** (expensive and slow).
 
-The main session passes model and effort to the Agent tool as the `model` and `effort` parameters. State them explicitly for every agent.
+The main session passes model and effort to the Agent tool as the `model` and `effort` parameters. State them explicitly for every agent: a `general-purpose` agent without `model` silently inherits the main session's model (usually opus), and the plugin's `agent-model-guard` hook refuses such a call.
 
 ## 🧰 How the crew will be launched (take into account when planning)
 - **Main way: parallel `Agent` calls.** The main session sends **one group in one message** (several `Agent` calls with `subagent_type`, `model`, `effort` from the section), waits for the results, checks them, and only then sends the next group. So a dependency between groups means "the previous group's result is already on disk", not agents talking to each other.
@@ -196,7 +199,7 @@ Prompts for the `Agent` tool, verbatim. Groups, models and effort are in the `##
   - Plan steps: #N, #M
   - Files: `path1`, `path2`
   - Dependencies: none
-  - Why this model: [one phrase, mandatory for opus and for xhigh]
+  - Why this model: mandatory for opus — the class from "Always opus" (access control, money, external integration, migration/production data, encryption) or the open design decision; "complex" or "important" is not a reason. Mandatory for xhigh too
 
 **Group 2** (after Group 1):
 - 🤖 `agent-name-2` | `subagent_type` | model · effort

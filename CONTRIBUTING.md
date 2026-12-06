@@ -13,6 +13,7 @@ plugins/vibe-flow/                  core, for any stack
   skills/<name>/SKILL.md            skills (invoked as /vibe-flow:<name>)
   skills/init/                      /vibe-flow:init, deploys the flow into a project
   scripts/                          scripts referenced by agents/skills
+  hooks/                            plugin hooks (agent-model-guard: Agent calls must name a model)
   templates/CLAUDE.flow.md          rules block that init writes into CLAUDE.md
   git-guards/                       parallel-session protection, the source of truth
 plugins/vibe-flow-vercel/           package for projects on Vercel
