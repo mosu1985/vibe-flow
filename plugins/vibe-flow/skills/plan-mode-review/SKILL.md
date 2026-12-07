@@ -68,7 +68,7 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
 - 🔴 **Extension rule:** if the project's `.claude/agents/` has its own domain plan reviewers (their `description` says they review the plan in Plan Mode / before `ExitPlanMode`), launch them **in the same batch**, with the same rubric block — **but only when the plan touches their domain**: the paths, systems or topics their `description` names. Otherwise do not launch them and write the gate row `| <reviewer> | ⚪ not run: the plan does not touch <domain> |`. Why: a measured project reviewer ran on 20 of 27 plans and answered "not required" in 25 of 30 runs, at an Opus price and ~7 minutes each
 - `security-reviewer` and `performance-reviewer` **do not duplicate** each other: security is safety and permissions, performance is load
 - 🔴 **Reviewers change the plan file ONLY via `Edit`** — append or replace their own section. `Write` on the plan file is forbidden: batch agents write to one file at the same time, and a whole-file overwrite wipes out the sections neighbors appended after the read. For a project domain reviewer that has `Write` in its `tools`, add this rule to its prompt
-- 🔴 **No temporary files in the plans directory.** The plans directory is the project's `plansDirectory` (the kit sets `.plans`, git-ignored) or, in older installs, the Claude config directory (`~/.claude/plans`, sometimes reached through a symlink), where Claude Code asks for manual confirmation on every write — even in bypass-permissions mode. Either way it is not a scratch space. Copies, slices (`sed -n … >`), round snapshots and drafts go only to the session scratchpad (or `mktemp -d` if there is none); in the plans directory only the plan file itself changes, and only via `Edit` — plus its two permanent companions next to it: `<plan>-crew.md` (written by `team-planner`) and `<plan>-history.md` (written by `plan-size.py archive`, see PLAN SIZE RULE). If a reviewer wrote its section into its own agent plan file (`<plan>-agent-<id>.md`) instead of the main one, the main session moves the section with `Read` + `Edit` of the main plan — not with `cp`, `>` or `Write`. Give each reviewer the absolute path of the main plan file and tell it to edit that file, not its own
+- 🔴 **No temporary files in the plans directory.** The plans directory is the project's `plansDirectory` (the kit sets `.plans`, git-ignored) or, in older installs, the Claude config directory (`~/.claude/plans`, sometimes reached through a symlink), where Claude Code asks for manual confirmation on every write — even in bypass-permissions mode. Either way it is not a scratch space. Copies, slices (`sed -n … >`) and drafts go only to the session scratchpad (or `mktemp -d` if there is none); in the plans directory only the plan file itself changes, and only via `Edit` — plus its two permanent companions next to it: `<plan>-crew.md` (written by `team-planner`) and `<plan>-history.md` (written by `plan-size.py archive`, see PLAN SIZE RULE). If a reviewer wrote its section into its own agent plan file (`<plan>-agent-<id>.md`) instead of the main one, the main session moves the section with `Read` + `Edit` of the main plan — not with `cp`, `>` or `Write`. Give each reviewer the absolute path of the main plan file and tell it to edit that file, not its own
 - A reviewer with nothing to check in the plan **self-excludes** ("✅ not required") — that is a normal outcome, not a failure
 - **Report the results of all reviewers** to the user **BEFORE** `ExitPlanMode`, so the findings enter the plan before approval
 - **Do NOT call `ExitPlanMode`** until every reviewer in the batch has finished
@@ -153,11 +153,11 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
 |---|---|---|
 | `⚪️ Critic not installed` | `codex` is not in `PATH` | The Claude reviewers hold the gate. **Once per session**, tell the user: "The external critic is not installed — the gate goes by the Claude reviewers. To install: `npm i -g @openai/codex` (or `brew install codex`), then `codex login`". Do not repeat in later rounds |
 | `❌ Critic unavailable` | Codex is installed but not authorized, crashed, returned no JSON or hit the timeout | 🔴 **Gate NOT passed.** Show the user the exact error and ask: fix it and wait, or proceed without the external review at their own responsibility. Write the answer into the plan. Continuing silently is forbidden |
-| A short report with `JSON: <path>` | The critic ran | Read the findings from that JSON file and go through each one (below) |
+| A short report followed by Codex's JSON | The critic ran | Go through each finding of that JSON (below). Keep the JSON in the conversation: round 2 needs it |
 
-- **Give the wrapper exact file paths:** `Answer file: <scratchpad>/codex-<plan name>-r<N>-<time>.json` (unique per run, so a re-planned iteration never reads an older round's answer) and, from round 2, `Previous answer: <the previous round's path>`. Handle the wrapper's explicit outcome first (`⚪️ not installed`, `❌ unavailable`); only after a run that was actually launched does "no fresh file at the answer path" mean `❌ Critic unavailable`
+- **No files between you and the critic.** The wrapper pipes the package into Codex and returns Codex's JSON verbatim in its report; nothing is written to disk. From round 2, pass that JSON back as `Previous answer:` inline in the prompt. Handle the wrapper's explicit outcome first (`⚪️ not installed`, `❌ unavailable`); a report with no parseable JSON after a run that was actually launched means `❌ Critic unavailable`
 - **Effort:** `high` in every round, round 1 included (see PLAN GATE RULE). The wrapper reports the effort that actually ran
-- **Codex runner:** in a session with `TGA_CODEX_RUNNER` in the process environment (the tg-assistant Dev tab), the critic switches to runner mode by itself and calls that runner instead of `codex exec`; do not name a runner in its prompt, it takes it only from the environment. The plan file and the answer file come from the session rules (for the Dev tab: the chat folder)
+- **Codex runner:** in a session with `TGA_CODEX_RUNNER` in the process environment (the tg-assistant Dev tab), the critic switches to runner mode by itself and calls that runner instead of `codex exec`; do not name a runner in its prompt, it takes it only from the environment. The plan file and the answer file (`Answer file:` — needed only in this mode) come from the session rules (for the Dev tab: the chat folder)
 - 🔴 **The main session writes the critic's section into the plan itself:** `## 🧑‍⚖️ External Codex review` — per round: verdict, score, blocking IDs, statuses of the previous findings; the decisions go into `## 🧾 Review decisions`. The wrapper's report is short now, and the `plan-approved` hook gives the approval mark only to a plan with a `## … Codex` section (or the `| Codex` row with its marker)
 - 🔴 **Critic unavailable ≠ critic satisfied.** A Codex that is installed but crashed is neither "passed" nor "not installed". It is a stop with a question to the user
 - **Order:** run **after** the whole Claude reviewer batch, when their sections and scores are already in the plan file — the critic is given the plan **together with** them. Otherwise it will deduct points for what has already been handled
@@ -166,7 +166,7 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
 - **Rejecting is allowed** — the critic is not the boss. But rejecting without a justification is forbidden: the table must say why the finding is wrong or inapplicable
 - **Data leaves the machine:** on the first critic run in a session, tell the user in one line that the plan and code fragments are sent to an external provider (OpenAI) — the agent returns this line in the round 1 report. Codex does not open secrets (`.env*`, keys, access files) per the prompt header
 - **Codex picks up the project rules itself:** it is launched from the project root and reads `AGENTS.md`; if the rules live only in `CLAUDE.md`, the wrapper agent tells it to read that too
-- ⚠️ **Plan Mode gotcha:** the harness may not let the wrapper agent write even to a temp folder — and the critic will not run before `ExitPlanMode`. In that case run it **right after `ExitPlanMode` and BEFORE the first code edit, without asking** (users answered "yes" to this question 12 times out of 13): the gate guards the start of implementation, not the exit from the plan. Before the first `ExitPlanMode` the gate table carries `| Codex (external critic) | — | ⏳ after ExitPlanMode |` and no `Gate:` line; the approval hook then writes no mark, so after the critic: findings into the plan, the `Gate:` line, then `EnterPlanMode` → `ExitPlanMode` again
+- 🔴 **The critic runs inside Plan Mode, before the first `ExitPlanMode`.** It writes nothing (package on stdin, answer on stdout, Codex in a read-only sandbox), so Plan Mode does not stop it. Do not defer it with a `⏳ after ExitPlanMode` row. **Why:** the old wrapper kept the prompt and the answer in temp files, Plan Mode refused them, and the critic was moved past `ExitPlanMode`. Then the plan reached approval without the `Gate:` line, the approval hook wrote no mark and printed an error, and the user approved every plan twice. A wrapper that still refuses "because of Plan Mode" is an outdated plugin: that is `❌ Critic unavailable` — tell the user to update vibe-flow
 - **Do NOT call `ExitPlanMode`** until `codex-plan-critic` has finished (or returned "not installed") and its findings are processed
 
 ## PLAN GATE RULE
@@ -186,27 +186,14 @@ The plan goes to implementation when **no open `critical` and `high` findings re
 
 **If the gate is not passed — auto-fix, up to 3 rounds:**
 
-0. **Before each round, snapshot the plan** into the scratchpad (`cp "<plan>" "<scratchpad>/<plan name>-r<N>.md"`). After the fixes, compute the changed parts mechanically, not from memory — the author of the plan is the one who wants it to pass:
+0. **Before each round, fingerprint the plan's parts** and keep the output in the conversation: no snapshot copy, since Plan Mode lets you write only the plan file. After the fixes, compute the changed parts mechanically, not from memory — the author of the plan is the one who wants it to pass:
    ```
-   python3 - "<scratchpad>/<plan name>-r<N>.md" "<plan>" <<'PY'
-   import difflib, re, sys
-   a = open(sys.argv[1]).read().splitlines(); b = open(sys.argv[2]).read().splitlines()
-   def where(lines):
-       out, sec, step = [], "", None
-       for line in lines:
-           if line.startswith("## "): sec, step = line, None
-           m = re.match(r"^(\d+)\. \*\*", line)
-           if m: step = m.group(1)
-           out.append(sec + (f" step {step}" if sec and step else ""))
-       return out
-   wa, wb, changed = where(a), where(b), set()
-   for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes():
-       if tag != "equal":   # both sides: a deleted line belongs to the section it was deleted from
-           changed.update(wa[i] for i in range(i1, i2))
-           changed.update(wb[j] for j in range(j1, min(max(j2, j1 + 1), len(b))))
-   print("\n".join(sorted(x for x in changed if x)))
-   PY
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/plan-sections.py" "<plan>"            # before: "<hash>\t<part>" lines
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/plan-sections.py" "<plan>" --since - <<'BEFORE'
+   <the lines printed before, as is>
+   BEFORE
    ```
+   The second call prints the changed `## ` sections and numbered steps (new and removed ones included). It writes nothing
 1. Claude fixes the plan per the **accepted** findings
 2. Re-runs the reviewers whose area the fix touched — for a new score **and a new count of blocking findings** — in **re-check mode**, adding to the prompt (with the round number and the list of plan sections/steps changed since the previous round):
    ```
@@ -218,7 +205,7 @@ The plan goes to implementation when **no open `critical` and `high` findings re
       medium/low there — they do not block the gate and were the job of round 1.
    Replace your section whole: the closure list, new findings, the new score.
    ```
-3. Re-runs `vibe-flow:codex-plan-critic` (if installed) in the same **re-check mode**: the round number, `Answer file:` (a new unique path), `Previous answer:` (the previous round's path), `Changed sections:` (the list from step 0) and the decisions — accepted, rejected **with justification**. The critic runs at `high`, reports the status of every previous finding, reviews the changed parts in full and, elsewhere, raises only new `critical` or `high` of a dangerous class; a previous finding still open stays in its `findings` and keeps blocking. 🔴 Count the gate from `findings` **plus** `previous_findings`: a previous finding with status `open` or `rejection_disputed` whose previous severity was `critical`/`high` blocks even if the critic forgot to repeat it in `findings`
+3. Re-runs `vibe-flow:codex-plan-critic` (if installed) in the same **re-check mode**: the round number, `Previous answer:` (the previous round's JSON, inline), `Changed sections:` (the list from step 0) and the decisions — accepted, rejected **with justification**. The critic runs at `high`, reports the status of every previous finding, reviews the changed parts in full and, elsewhere, raises only new `critical` or `high` of a dangerous class; a previous finding still open stays in its `findings` and keeps blocking. 🔴 Count the gate from `findings` **plus** `previous_findings`: a previous finding with status `open` or `rejection_disputed` whose previous severity was `critical`/`high` blocks even if the critic forgot to repeat it in `findings`
 4. The gate is recomputed
 
 **Why re-check mode, not a fresh review and not "only the changes".** A measurement over 68 real plans: almost half of the security reviewer's runs were rounds 2–4, each re-reading the whole plan at full price and adding about three hundred new medium/low findings, which block nothing but feed the next round. Cutting a round down to "only the changed parts" is not safe either: almost half of that reviewer's unique blocking findings came from rounds 2–4. So a re-check keeps hunting blockers across the whole plan and drops only the low-severity noise.

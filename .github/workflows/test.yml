@@ -67,6 +67,9 @@ jobs:
       - name: Plan size check
         run: python3 plugins/vibe-flow/scripts/test_plan_size.py
 
+      - name: Plan sections check
+        run: python3 plugins/vibe-flow/scripts/test_plan_sections.py
+
       - name: Agent model guard check
         run: python3 plugins/vibe-flow/hooks/test_agent_model_guard.py
 
