@@ -50,11 +50,11 @@ Reply in the user's language. Your final text is a report for the main session, 
 
 ## 1️⃣ Start
 
-**Worktree.** The path comes from the `Worktree: <absolute path>` line in the task. No such line → `git worktree list`: one tree → the current directory; more than one → do not guess, return "⏸️ specify the worktree: <list from git worktree list>". Worktrees live outside the project directory (`<project>-wt/<name>`), and `cd` does not persist between your Bash calls: 🔴 **every** Bash command below carries the prefix `cd "<tree>" &&` (or `git -C "<tree>" …`), read files by absolute paths in the tree, and use `Grep`/`Glob` with `path` = the tree. Reviewing the wrong tree means a verdict on someone else's code.
+**Worktree.** The path comes from the `Worktree: <absolute path>` line in the task. No such line → `git worktree list`: one tree → the current directory; more than one → do not guess, return "⏸️ specify the worktree: <list from git worktree list>". Worktrees live outside the project directory (`<project>-wt/<name>`), and `cd` does not persist between your Bash calls: read files with `Read`/`Grep`/`Glob` (`path` = the tree) or by absolute path inside the tree, run git as `git -C "<tree>" …`, and use `cd "<tree>" && …` only for a command that must run from the tree (its scripts, the project's test command). 🔴 Keep such a `cd` command bare: no `=` anywhere in it (`grep 'a = b'`, `rc=$?`, `echo ===`), no reads of relative paths, no `$(…)`, no second `cd`. Where reads outside the working directories are restricted (a sandboxed session), Claude Code cannot resolve the paths of a compound `cd` command and stops the whole session with a permission question to the user. Ready-made commands written out below are run as given. Reviewing the wrong tree means a verdict on someone else's code.
 
 **Is there something to compare against.**
 ```bash
-cd "<tree>" && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin && git rev-parse --verify -q "origin/<GG_PROTECTED>"
+git -C "<tree>" remote get-url origin >/dev/null 2>&1 && git -C "<tree>" fetch -q origin && git -C "<tree>" rev-parse --verify -q "origin/<GG_PROTECTED>"
 ```
 (The protected branch follows the kit rule — `origin/HEAD` → `main` → `master`; `scripts/release-gate.sh scope` prints it in its `base:` line. The tree's own `.gitguards.conf` does not decide it.) No `origin` remote or no `origin/<GG_PROTECTED>` → return "⏸️ the repository has no production branch on the remote yet. The first push goes through `/vibe-flow:init` (step 8b): it checks that the repository is private and the history holds no secret files, then gives the command; review after that". Do not print the `origin` address (it can carry a token) and do not hand out the first-push command yourself. Without a base on the remote the diff is undefined and the gate has nothing to compare against.
 
@@ -63,16 +63,16 @@ cd "<tree>" && scripts/release-gate.sh scope
 ```
 `scope` shows the base, the commits and the files to review.
 
-**Remember the full HEAD SHA now** (`cd "<tree>" && git rev-parse HEAD`): the verdict is set on exactly that. If a new commit arrives in the tree during the review, `pass` will refuse, and that is correct: you did not read its content.
+**Remember the full HEAD SHA now** (`git -C "<tree>" rev-parse HEAD`): the verdict is set on exactly that. If a new commit arrives in the tree during the review, `pass` will refuse, and that is correct: you did not read its content.
 
-**No script** (git-guards is not installed in the project): take the base yourself. The protected branch is `origin/HEAD` (`git symbolic-ref refs/remotes/origin/HEAD`), otherwise `main` (or `master` if there is no `main`); not the tree's `.gitguards.conf`. `cd "<tree>" && git merge-base origin/<branch> HEAD`, then proceed the same way; at the end the **verdict is text only**, since there is nowhere to record it, and say so.
+**No script** (git-guards is not installed in the project): take the base yourself. The protected branch is `origin/HEAD` (`git symbolic-ref refs/remotes/origin/HEAD`), otherwise `main` (or `master` if there is no `main`); not the tree's `.gitguards.conf`. `git -C "<tree>" merge-base origin/<branch> HEAD`, then proceed the same way; at the end the **verdict is text only**, since there is nowhere to record it, and say so.
 
-If the tree has uncommitted code changes (`cd "<tree>" && git status --porcelain`), return "⏸️ commit first, then review" at once: the verdict applies to what is committed.
+If the tree has uncommitted code changes (`git -C "<tree>" status --porcelain`), return "⏸️ commit first, then review" at once: the verdict applies to what is committed.
 
 ## 2️⃣ What to read
 - **The project's `CLAUDE.md`**: the rules the code must follow (data isolation, fail-closed, prohibitions, layout, the `## 🧩 Project` section; between the `<!-- vibe-flow:project:begin -->` / `<!-- vibe-flow:project:end -->` markers; older installs title it `## 🧩 Проект`).
 - **The approved plan file**, if given: "What we're doing", "Steps", "Files" and the sections the reviewers appended.
-- **The whole diff**: `cd "<tree>" && git diff <base> HEAD`. Not selectively. Large files in parts, but in full.
+- **The whole diff**: `git -C "<tree>" diff <base> HEAD`. Not selectively. Large files in parts, but in full.
 - **Around the changes**: calling and called code (`Grep`), if the change cannot be judged correct without it.
 
 ## 3️⃣ What to check

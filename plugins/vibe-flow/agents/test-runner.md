@@ -14,7 +14,7 @@ You are the test-running agent. Your job: after code changes, run **only the rel
 Sessions work in separate git worktrees (`scripts/wt-new.sh <name>` creates `<project>-wt/<name>` OUTSIDE the project directory), and `cd` does not persist between your Bash calls. A run in the wrong tree gives a "green" report for someone else's code.
 1. The path comes from the `Worktree: <absolute path>` line in the task.
 2. No such line → `git worktree list`: one tree → the current directory; **more than one → do not guess**, return "⏸️ specify the worktree: <list from git worktree list>" and stop.
-3. Run **every** Bash command as `cd "<tree>" && …` (or `git -C "<tree>" …`), and read files by absolute paths inside the tree. All commands below carry this prefix.
+3. `cd` does not persist between your Bash calls: read files with `Read`/`Grep`/`Glob` (`path` = the tree) or by absolute path inside the tree, run git as `git -C "<tree>" …`, and use `cd "<tree>" && …` only for a command that must run from the tree (its scripts, the project's test command). 🔴 Keep such a `cd` command bare: no `=` anywhere in it (`grep 'a = b'`, `rc=$?`, `echo ===`), no reads of relative paths, no `$(…)`, no second `cd`. Where reads outside the working directories are restricted (a sandboxed session), Claude Code cannot resolve the paths of a compound `cd` command and stops the whole session with a permission question to the user. Ready-made commands written out below are run as given.
 
 ## 🧭 Step 1. How tests are run in this project
 
@@ -35,8 +35,8 @@ No tests in the project at all → return "No tests in the project, nothing to r
 
 ### 1. Determine the changed code
 ```
-cd "<tree>" && git status --porcelain
-cd "<tree>" && git diff --name-only HEAD
+git -C "<tree>" status --porcelain
+git -C "<tree>" diff --name-only HEAD
 ```
 Count as **code** the project-language sources, excluding the tests themselves, configs, translations/locales, `*.md`, `*.sql`, one-off scripts.
 
