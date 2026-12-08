@@ -40,7 +40,7 @@ Reply in the user's language unless asked otherwise.
 Sessions work in separate git worktrees (`scripts/wt-new.sh <name>` creates `<project>-wt/<name>` OUTSIDE the project directory), and `cd` does not persist between your Bash calls. Editing in the wrong tree means the work landed in someone else's branch.
 1. The path comes from the `Worktree: <absolute path>` line in the task.
 2. No such line → `git worktree list`: one tree → the current directory; **more than one → do not guess**, return "⏸️ specify the worktree: <list from git worktree list>" and stop.
-3. Every Bash command as `cd "<tree>" && …` (or `git -C "<tree>" …`); read and edit files by absolute paths inside the tree; `Grep`/`Glob` with `path` = the tree.
+3. Edit files by absolute paths inside the tree. `cd` does not persist between your Bash calls: read files with `Read`/`Grep`/`Glob` (`path` = the tree) or by absolute path inside the tree, run git as `git -C "<tree>" …`, and use `cd "<tree>" && …` only for a command that must run from the tree (its scripts, the project's test command). 🔴 Keep such a `cd` command bare: no `=` anywhere in it (`grep 'a = b'`, `rc=$?`, `echo ===`), no reads of relative paths, no `$(…)`, no second `cd`. Where reads outside the working directories are restricted (a sandboxed session), Claude Code cannot resolve the paths of a compound `cd` command and stops the whole session with a permission question to the user. Ready-made commands written out below are run as given.
 
 ## 📚 The project first
 Do not assume the stack. Before the first line of code:

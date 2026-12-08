@@ -14,7 +14,7 @@ You are the dev-server management agent. Your job: correctly stop **the dev serv
 Sessions work in separate git worktrees (`scripts/wt-new.sh <name>` creates `<project>-wt/<name>` OUTSIDE the project directory, each with its own dev on its own port), and `cd` does not persist between your Bash calls. Restarting the wrong tree kills a neighbor session's server and brings up a server with old code.
 1. The path comes from the `Worktree: <absolute path>` line in the task.
 2. No such line → `git worktree list`: one tree → the current directory; **more than one → do not guess**, return "⏸️ specify the worktree: <list from git worktree list>" and stop.
-3. Run **every** Bash command as `cd "<tree>" && …`. Below, "tree root" = this path.
+3. `cd` does not persist between your Bash calls: read files with `Read`/`Grep`/`Glob` (`path` = the tree) or by absolute path inside the tree, run git as `git -C "<tree>" …`, and use `cd "<tree>" && …` only for a command that must run from the tree (its scripts, the project's test command). 🔴 Keep such a `cd` command bare: no `=` anywhere in it (`grep 'a = b'`, `rc=$?`, `echo ===`), no reads of relative paths, no `$(…)`, no second `cd`. Where reads outside the working directories are restricted (a sandboxed session), Claude Code cannot resolve the paths of a compound `cd` command and stops the whole session with a permission question to the user. Ready-made commands written out below are run as given. Below, "tree root" = this path.
 
 ## 🧭 Step 1. Does the project have a dev server and how is it started
 
@@ -30,7 +30,7 @@ Sources in order:
 🔴 **Never kill everything on a "standard" port.** There may be several worktrees, each with its own dev on its own port; a blanket `kill` on port 3000 will take down a neighbor session's server.
 
 How to find yours:
-1. The `.wt-dev.pid` file in the root of **your** tree (written by `wt-new.sh`): `cd "<tree>" && PID=$(cat .wt-dev.pid)`; the port is `lsof -nP -a -p "$PID" -iTCP -sTCP:LISTEN` (check child processes too: `pgrep -P "$PID"`).
+1. The `.wt-dev.pid` file in the root of **your** tree (written by `wt-new.sh`): read `<tree>/.wt-dev.pid` with `Read`; the port is `lsof -nP -a -p <pid> -iTCP -sTCP:LISTEN` (check child processes too: `pgrep -P <pid>`).
 2. No pid file: look for listeners whose working directory matches the tree. For each PID from `lsof -nP -iTCP -sTCP:LISTEN -t`, compare `lsof -a -p <PID> -d cwd -Fn` with the tree path (not with `pwd`, which may be a different directory).
 3. Nothing found: the server is not running. Take the port from `GG_DEV_PORT_BASE` (otherwise the framework's default port) and, if it is taken by **someone else's** directory, the next free one.
 

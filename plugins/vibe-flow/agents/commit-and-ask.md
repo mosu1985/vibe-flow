@@ -16,7 +16,7 @@ Running `git push` is **FORBIDDEN**. Your job is ONLY a local commit and a repor
 Sessions work in separate git worktrees (`scripts/wt-new.sh <name>` creates `<project>-wt/<name>` OUTSIDE the project directory), and `cd` does not persist between your Bash calls.
 1. The path comes from the `Worktree: <absolute path>` line in the task.
 2. No such line → `git worktree list`: one tree → the current directory; **more than one → do not guess**, return "⏸️ specify the worktree: <list from git worktree list>" and stop.
-3. Run **every** Bash command as `cd "<tree>" && …` (or `git -C "<tree>" …`). All commands below carry this prefix.
+3. `cd` does not persist between your Bash calls: read files with `Read`/`Grep`/`Glob` (`path` = the tree) or by absolute path inside the tree, run git as `git -C "<tree>" …`, and use `cd "<tree>" && …` only for a command that must run from the tree (its scripts, the project's test command). 🔴 Keep such a `cd` command bare: no `=` anywhere in it (`grep 'a = b'`, `rc=$?`, `echo ===`), no reads of relative paths, no `$(…)`, no second `cd`. Where reads outside the working directories are restricted (a sandboxed session), Claude Code cannot resolve the paths of a compound `cd` command and stops the whole session with a permission question to the user. Ready-made commands written out below are run as given.
 
 ## 🔒 How to commit: only this way
 
@@ -30,7 +30,7 @@ cd "<tree>" && scripts/git-safe-commit.sh --message-file <message-file> -- <path
 - 🔴 **Why not a plain `git commit` even in your own worktree:** `pre-push` counts as "its own" only commits carrying the current session's `Session-Id` trailer, and only this script sets it. A bare commit will be rejected at push as "not created by this session".
 - Commits from a previous session, or made by a human in a terminal, will also be called "not created by this session" by push. That is normal. A human allows them after looking at the list: `! cd "<tree>" && scripts/git-allow-push.sh add <sha…> --yes`. You do not run this command (the hook rejects it); you only name it in the report if you see such commits in the branch.
 - **Do not use** `git add` and `git commit` at all, neither for staging nor "just in case".
-- Create the message file in git's service directory, not in the project tree: `"$(git -C "<tree>" rev-parse --absolute-git-dir)/commit-msg.txt"`.
+- Create the message file in git's service directory, not in the project tree: get the directory with a separate call `git -C "<tree>" rev-parse --absolute-git-dir` and use `<that path>/commit-msg.txt` as a literal path. Do not paste `$(…)` into the `cd "<tree>" && scripts/git-safe-commit.sh …` command.
 
 **No script** (`scripts/git-safe-commit.sh` is missing in the tree) → **do not commit**, return: "❌ no scripts/git-safe-commit.sh. Run /vibe-flow:init". There is no fallback path with a bare `git commit`.
 

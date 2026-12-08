@@ -133,7 +133,7 @@ Template (take project context from `CLAUDE.md`, do not invent it):
 You are [role] in an agent crew. Your task: [concrete action].
 
 Worktree: <absolute path, filled in by the main session at launch>
-Run all Bash commands as `cd "<worktree>" && …`, and address files by absolute paths inside it (`cd` does not persist between calls). If there is no path line and `git worktree list` shows more than one tree, do not guess; return "⏸️ specify the worktree".
+Address files by absolute paths inside it and run git as `git -C "<worktree>"`; `cd "<worktree>" && <one command>` only for the tree's scripts, with no `=`, `$(…)` or relative-path reads in that command (a compound `cd` command stops a sandboxed session with a permission question); `cd` does not persist between calls. If there is no path line and `git worktree list` shows more than one tree, do not guess; return "⏸️ specify the worktree".
 
 Project context (from CLAUDE.md):
 - Stack: [language, framework, DB, as stated in the project]

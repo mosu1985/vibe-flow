@@ -18,15 +18,15 @@ The extension is **optional**. No connection (`Browser extension is not connecte
 
 | What | Where from |
 |---|---|
-| Worktree | the line `Worktree: <absolute path>` from the assignment; none — `git worktree list`: one tree → the current directory, more than one → don't guess, ask (or return "⏸️ specify the worktree: <list>" if you are a subagent). `cd` does not persist between Bash calls — commands as `cd "<worktree>" && …` |
-| Base (URL) | from the user; otherwise **the dev of the tree being checked**: the port of its dev server — `cd "<worktree>" && lsof -nP -a -p "$(cat .wt-dev.pid)" -iTCP -sTCP:LISTEN` (a child process may be the one listening — check `pgrep -P <pid>` too; each worktree has its own dev on its own port); no `.wt-dev.pid` — the dev address from the `## 🧩 Project` section of `CLAUDE.md` (between the `<!-- vibe-flow:project:begin -->` / `<!-- vibe-flow:project:end -->` markers; older installs title it `## 🧩 Проект`) / `GG_DEV_CMD` in `.gitguards.conf` (the port as in the project, don't guess `3000`). 🔴 A neighbor tree's port = a smoke test of someone else's code with a false "clean" |
+| Worktree | the line `Worktree: <absolute path>` from the assignment; none — `git worktree list`: one tree → the current directory, more than one → don't guess, ask (or return "⏸️ specify the worktree: <list>" if you are a subagent). `cd` does not persist between Bash calls — files by absolute path in the tree, git as `git -C "<worktree>" …`, no compound `cd` commands (they stop a sandboxed session with a permission question) |
+| Base (URL) | from the user; otherwise **the dev of the tree being checked**: the port of its dev server — read `<worktree>/.wt-dev.pid` with `Read`, then `lsof -nP -a -p <pid> -iTCP -sTCP:LISTEN` (a child process may be the one listening — check `pgrep -P <pid>` too; each worktree has its own dev on its own port); no `.wt-dev.pid` — the dev address from the `## 🧩 Project` section of `CLAUDE.md` (between the `<!-- vibe-flow:project:begin -->` / `<!-- vibe-flow:project:end -->` markers; older installs title it `## 🧩 Проект`) / `GG_DEV_CMD` in `.gitguards.conf` (the port as in the project, don't guess `3000`). 🔴 A neighbor tree's port = a smoke test of someone else's code with a false "clean" |
 | Sections | from the user; otherwise **from the project** (see below); otherwise the home page + 3–5 key screens |
 | Prefixes | locale/base path — as the project does it |
 
 **Where to get the list of sections if the user didn't name any:**
 1. `docs/codemap/pages.md` (if there is an index from `vibe-flow:architecture-map`) — the page routes.
 2. The app's navigation: the menu/sidebar/header component, the router (`app/**/page.*`, `pages/`, `routes.*`, `urls.py`, templates).
-3. Propose a short list to the user (5–8 sections: login, home, the 2–3 most important, the recently changed one) and **start with those changed in the current branch**: `cd "<worktree>" && git diff --name-only <prod-branch>...HEAD`, where the prod branch is `origin/HEAD` → `main` → `master` (the `base:` line of `scripts/release-gate.sh scope`), not the tree's `.gitguards.conf`.
+3. Propose a short list to the user (5–8 sections: login, home, the 2–3 most important, the recently changed one) and **start with those changed in the current branch**: `git -C "<worktree>" diff --name-only <prod-branch>...HEAD`, where the prod branch is `origin/HEAD` → `main` → `master` (the `base:` line of `scripts/release-gate.sh scope`), not the tree's `.gitguards.conf`.
 
 Skip parameterized pages (`/orders/[id]`) or take a real id from the data — do not make one up.
 
