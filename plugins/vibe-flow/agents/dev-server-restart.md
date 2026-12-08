@@ -30,7 +30,7 @@ Sources in order:
 🔴 **Never kill everything on a "standard" port.** There may be several worktrees, each with its own dev on its own port; a blanket `kill` on port 3000 will take down a neighbor session's server.
 
 How to find yours:
-1. The `.wt-dev.pid` file in the root of **your** tree (written by `wt-new.sh`): `cd "<tree>" && PID=$(cat .wt-dev.pid)`; the port is `lsof -nP -a -p "$PID" -iTCP -sTCP:LISTEN` (check child processes too: `pgrep -P "$PID"`).
+1. The `.wt-dev.pid` file in the root of **your** tree (written by `wt-new.sh`): read `<tree>/.wt-dev.pid` with `Read`; the port is `lsof -nP -a -p <pid> -iTCP -sTCP:LISTEN` (check child processes too: `pgrep -P <pid>`).
 2. No pid file: look for listeners whose working directory matches the tree. For each PID from `lsof -nP -iTCP -sTCP:LISTEN -t`, compare `lsof -a -p <PID> -d cwd -Fn` with the tree path (not with `pwd`, which may be a different directory).
 3. Nothing found: the server is not running. Take the port from `GG_DEV_PORT_BASE` (otherwise the framework's default port) and, if it is taken by **someone else's** directory, the next free one.
 

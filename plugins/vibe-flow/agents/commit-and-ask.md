@@ -30,7 +30,7 @@ cd "<tree>" && scripts/git-safe-commit.sh --message-file <message-file> -- <path
 - 🔴 **Why not a plain `git commit` even in your own worktree:** `pre-push` counts as "its own" only commits carrying the current session's `Session-Id` trailer, and only this script sets it. A bare commit will be rejected at push as "not created by this session".
 - Commits from a previous session, or made by a human in a terminal, will also be called "not created by this session" by push. That is normal. A human allows them after looking at the list: `! cd "<tree>" && scripts/git-allow-push.sh add <sha…> --yes`. You do not run this command (the hook rejects it); you only name it in the report if you see such commits in the branch.
 - **Do not use** `git add` and `git commit` at all, neither for staging nor "just in case".
-- Create the message file in git's service directory, not in the project tree: `"$(git -C "<tree>" rev-parse --absolute-git-dir)/commit-msg.txt"`.
+- Create the message file in git's service directory, not in the project tree: get the directory with a separate call `git -C "<tree>" rev-parse --absolute-git-dir` and use `<that path>/commit-msg.txt` as a literal path. Do not paste `$(…)` into the `cd "<tree>" && scripts/git-safe-commit.sh …` command.
 
 **No script** (`scripts/git-safe-commit.sh` is missing in the tree) → **do not commit**, return: "❌ no scripts/git-safe-commit.sh. Run /vibe-flow:init". There is no fallback path with a bare `git commit`.
 

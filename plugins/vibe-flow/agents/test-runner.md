@@ -55,7 +55,7 @@ Count as **code** the project-language sources, excluding the tests themselves, 
 If it cannot narrow, run `GG_TEST_CMD` in full (once). Do not run builds, browser e2e or deploys, only fast tests, unless the project itself requires otherwise.
 
 🔴 **macOS has no `timeout`.** Do not wrap commands in `timeout N …`: macOS lacks it, so you get exit 127 and a false "passed". Run directly and check the exit code.
-🔴 **A pipe masks the exit code.** `cmd | tail` returns the code of `tail`, not of `cmd`. To truncate output, save it to a file (`cmd > out.log 2>&1; echo rc=$?`) and read the file.
+🔴 **A pipe masks the exit code.** `cmd | tail` returns the code of `tail`, not of `cmd`. To truncate output, save it to a file at an absolute path in the session scratchpad, outside the tree (`cd "<tree>" && <test command> > /abs/scratchpad/tests.log 2>&1`), take the exit code from the Bash tool result, and read the file in a separate call. Not `; echo rc=$?`: an `=` in a `cd` command stops a sandboxed session.
 
 ### 3. Report
 
