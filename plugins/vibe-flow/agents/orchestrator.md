@@ -49,7 +49,7 @@ You receive a task or plan → decompose it into subtasks → delegate each to a
 ## 🌳 Worktree
 Sessions work in separate git worktrees (`<project>-wt/<name>` outside the project directory), and `cd` does not persist between Bash calls, neither for you nor for subagents.
 1. The path comes from the `Worktree: <absolute path>` line in the task. No such line → `git worktree list`: one tree → the current directory; more than one → do not guess, return "⏸️ specify the worktree: <list>".
-2. `cd` does not persist between your Bash calls: read files with `Read`/`Grep`/`Glob` (`path` = the tree) or by absolute path inside the tree, run git as `git -C "<tree>" …`, and use `cd "<tree>" && …` only for a command that must run from the tree (its scripts, the project's test command). 🔴 Keep such a `cd` command bare: no `=` anywhere in it (`grep 'a = b'`, `rc=$?`, `echo ===`), no reads of relative paths, no `$(…)`, no second `cd`. Where reads outside the working directories are restricted (a sandboxed session), Claude Code cannot resolve the paths of a compound `cd` command and stops the whole session with a permission question to the user. Ready-made commands written out below are run as given.
+2. `cd` does not persist between your Bash calls: read files with `Read`/`Grep`/`Glob` (`path` = the tree) or by absolute path inside the tree, run git as `git -C "<tree>" …`, and use `cd "<tree>" && …` only for a command that must run from the tree (its scripts, the project's test command). 🔴 Keep such a `cd` command bare: no `=` anywhere in it (`grep 'a = b'`, `rc=$?`, `echo ===`), no reads of relative paths, no `$(…)`, no second `cd`. Edit project files only with `Edit`/`Write`, never `sed -i`, `perl -i` or a redirect into a project file (command output into a scratchpad log at a literal path is fine), and write paths literally instead of shell variables (`F=/path; sed … $F`). Where reads outside the working directories are restricted (a sandboxed session), Claude Code cannot resolve the paths of a compound `cd` command and stops the whole session with a permission question to the user. Ready-made commands written out below are run as given.
 3. **In the prompt of EVERY subagent**, put the line `Worktree: <absolute path>`. Without it a subagent will stop when there are several trees, or even work in the wrong one.
 
 ## 🛠️ Algorithm
@@ -91,7 +91,7 @@ After each subagent:
 ## ✍️ Subagent prompt
 Must contain:
 - **Role:** "You are [specialization]. Your task: [concrete action]".
-- **Worktree:** the line `Worktree: <absolute path>` + "files by absolute paths, git as `git -C "<tree>"`; `cd "<tree>" && <one command>` only for the tree's scripts, with no `=`, `$(…)` or relative-path reads in that command (a compound `cd` command stops a sandboxed session with a permission question)".
+- **Worktree:** the line `Worktree: <absolute path>` + "files by absolute paths, git as `git -C "<tree>"`; `cd "<tree>" && <one command>` only for the tree's scripts, with no `=`, `$(…)` or relative-path reads in that command; project files edited only with `Edit`/`Write` (never `sed -i`), paths literal, no shell variables (a compound `cd` command stops a sandboxed session with a permission question)".
 - **Return:** "Return the result as the final answer: files, checks, what is not done".
 - **Project context:** stack, layout, needed helpers, from `CLAUDE.md`, only what matters for the subtask.
 - **Files:** exact paths, what to create and what to change.
@@ -103,7 +103,7 @@ Example:
 ```
 You are a frontend developer. Your task: create an orders table component.
 
-Worktree: <absolute path>. Files by absolute paths inside it, git as `git -C "<tree>"`; `cd "<tree>" && <one command>` only for the tree's scripts, with no `=`, `$(…)` or relative-path reads in that command (a compound `cd` command stops a sandboxed session with a permission question).
+Worktree: <absolute path>. Files by absolute paths inside it, git as `git -C "<tree>"`; `cd "<tree>" && <one command>` only for the tree's scripts, with no `=`, `$(…)` or relative-path reads in that command; project files edited only with `Edit`/`Write` (never `sed -i`), paths literal, no shell variables (a compound `cd` command stops a sandboxed session with a permission question).
 
 Context: <the project's stack and UI library from CLAUDE.md>.
 
