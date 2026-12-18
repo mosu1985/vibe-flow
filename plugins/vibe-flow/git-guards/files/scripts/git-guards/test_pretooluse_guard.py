@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -53,8 +54,11 @@ MERGE = "gh pr" + " merge"
 
 
 def fwd(path: str) -> str:
-    """A path inside a shell command string: forward slashes on every OS."""
-    return path.replace("\\", "/")
+    """A path inside a shell command string: forward slashes on every OS, and quoted when
+    it has whitespace (a Windows TEMP under "C:/Users/First Last" split the commands into
+    other words, so the cases tested something else). Paths without spaces are unchanged."""
+    p = path.replace("\\", "/")
+    return shlex.quote(p) if any(ch.isspace() for ch in p) else p
 
 
 CASES = [

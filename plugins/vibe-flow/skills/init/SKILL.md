@@ -37,6 +37,10 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/init.sh" "<project root>" --no-gate  # gate 
 
 Bash timeout — 600000: the installer runs the protection acceptance tests. A non-zero exit code, or a non-zero failure count in the test summary printed at the end — investigate and tell the user; do not continue silently.
 
+🔴 **Native Windows (Git Bash, `uname -s` starts with `MINGW`):** the acceptance takes up to ~45 minutes there, longer than any Bash timeout. Run the installer with `run_in_background: true`, tell the user it is running (sections print as they go; full log `/tmp/gg-accept.log`), and wait for the completion notification. Do NOT start a second installer while it runs, and do not poll in a loop. When it finishes, read its output and handle the exit code as above. macOS and Linux: the normal call with the 600000 timeout.
+
+The acceptance runs FIRST, before anything in the project changes: if it fails, the project is untouched. If the later activation fails or is interrupted, the installer undoes what that run switched on and says what stays.
+
 ## 3b. Session store
 
 The installer's `vibe-flow: session store` section says `status=affected` when Claude Code's session data folder (auto memory, saved tool outputs, transcripts) is reached through a link into a protected `.claude` directory. That is the usual layout of a launcher that gives each profile its own `CLAUDE_CONFIG_DIR` and links its `projects` back to `~/.claude/projects`. For a write through such a link, auto mode does not let the classifier decide: it stops and asks a person, and neither allow rules nor auto-mode rules lift it. Every time an agent cleans up its memory or slices a saved tool output with `sed`, it waits for a click, so agents cannot work unattended. Prompts saying "…which is a sensitive file… resolves through a symlink…" are this case.

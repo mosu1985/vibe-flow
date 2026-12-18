@@ -120,6 +120,14 @@ git-guards:
 - **Paths** in shell: `gg_path` and `gg_is_abs` (`scripts/git-guards/paths.sh`);
   never compare or test raw path strings. In Python: `gg_paths.py` (`to_native`,
   `is_abs`, `same_path`, `posix_rel`, `cmd_name`).
+- **A path that decides WHERE something is written** (the plan-approval mark's target
+  repository) never goes through `cygpath` whole: cygpath follows MSYS links. Only a known
+  mount is translated (`/tmp`, checked against the hook's own `tempfile.gettempdir()`),
+  the rest is validated on the raw string and joined; anything else without a drive
+  letter is refused.
+- **A test that passes a path or a text with `/tmp/…` to a native program** passes it
+  through a file: Git Bash rewrites such values in argv and the environment, so the
+  program would not see what a real hook sees.
 - **A file at a revision** (the policy `.gitguards.conf` on the protected branch,
   any other blob): only through `gg_blob REV PATH`. Return codes: 0 found, 1 absent,
   2 error. Fall back to the tree's `.gitguards.conf` only on 1, never on 2.

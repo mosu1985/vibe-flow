@@ -51,6 +51,27 @@ TOP=$(git -C "$TARGET" rev-parse --show-toplevel)
 
 head_ "Target: $TARGET"
 
+# ── Acceptance — FIRST, before anything in the project changes ──────────────
+# The suite runs only in temporary repositories and takes the kit from its own
+# directory (test-git-guards.sh header; CI runs it the same way). On native Windows it
+# takes up to ~45 minutes: a failure there used to come AFTER the hooks were switched
+# on and left a half-installed project whose guard got in the way of removing it.
+# Now a failed or interrupted acceptance leaves the project untouched.
+ACC_LOG="/tmp/gg-accept.log"
+head_ "Acceptance (temporary repositories — nothing in the project changes yet)"
+say "full log: $ACC_LOG — native Windows: up to ~45 minutes; sections and failures below"
+unset GG_SUITE_ONLY            # a caller's value must not shorten the acceptance
+bash "$GG/files/scripts/test-git-guards.sh" 2>&1 | tee "$ACC_LOG" \
+    | awk '/^== /{n++; printf "  [%d] %s\n", n, substr($0, 4); fflush()} /^  FAIL - /{print "  " $0; fflush()}'
+ACC_RC=${PIPESTATUS[0]}
+if [ "$ACC_RC" = 0 ]; then
+    tail -3 "$ACC_LOG" | sed 's/^/  /'
+    say "✅ acceptance passed"
+else
+    tail -25 "$ACC_LOG" | sed 's/^/  /'
+    die "acceptance FAILED — nothing in the project was changed. Log: $ACC_LOG"
+fi
+
 # ── 1. Copy files ────────────────────────────────────────────────────────────
 head_ "1. Files"
 mkdir -p "$TARGET/scripts" "$TARGET/githooks" "$TARGET/.claude/hooks"
@@ -98,20 +119,86 @@ else
     grep -E '^GG_' "$TARGET/.gitguards.conf" | sed 's/^/      /'
 fi
 
+# ── Activation window (steps 3–5): undone if it does not finish ─────────────
+# Steps 3–5 switch the protection on: Claude hook registration, .gitattributes, git
+# hooks, self-test. If they do not all finish (an error, Ctrl-C, a closed session),
+# the trap below puts back exactly what THIS run switched on — and nothing else: a
+# monitorex-hooks directory or a core.hooksPath that existed before this run stays,
+# so a failed update never turns off a working protection. The copied files (step 1)
+# and .gitguards.conf stay; without the registration they are inactive.
+SNAP=$(mktemp -d "${TMPDIR:-/tmp}/gg-install.XXXXXX")
+snap() {   # $1 = key, $2 = path → a copy, or a marker that it was absent
+    if [ -f "$2" ]; then cp -p "$2" "$SNAP/$1"; else : > "$SNAP/$1.absent"; fi
+}
+after() { [ -f "$2" ] && cp -p "$2" "$SNAP/$1.after"; return 0; }   # what this run wrote
+snap settings "$TARGET/.claude/settings.json"
+snap attrs "$TARGET/.gitattributes"
+snap ignore "$TARGET/.gitignore"
+snap exclude "$COMMON/info/exclude"
+HOOKS_EXISTED=0; [ -e "$COMMON/monitorex-hooks" ] && HOOKS_EXISTED=1
+HP_SET=0; HP_OLD=""
+if HP_OLD=$(git -C "$TARGET" config --local --get core.hooksPath 2>/dev/null); then HP_SET=1; fi
+ls -A "$TARGET" > "$SNAP/top" 2>/dev/null || :
+
+ACTIVATING=0; INSTALL_OK=0; ROLLED_BACK=0
+restore() {   # $1 = key, $2 = path
+    if [ -f "$SNAP/$1.after" ] && ! cmp -s "$2" "$SNAP/$1.after"; then
+        say "! $2 changed after this run wrote it — left as is"; return 0
+    fi
+    if [ -f "$SNAP/$1.absent" ]; then rm -f "$2"; else cp -p "$SNAP/$1" "$2"; fi
+}
+rollback() {
+    [ "$ACTIVATING" = 1 ] && [ "$INSTALL_OK" != 1 ] && [ "$ROLLED_BACK" != 1 ] || return 0
+    ROLLED_BACK=1
+    set +e
+    printf '\n🔙 The install did not finish — undoing what this run switched on:\n' >&2
+    restore settings "$TARGET/.claude/settings.json"
+    restore attrs "$TARGET/.gitattributes"
+    restore ignore "$TARGET/.gitignore"
+    restore exclude "$COMMON/info/exclude"
+    if [ "$HP_SET" = 1 ]; then
+        git -C "$TARGET" config --local core.hooksPath "$HP_OLD"
+    elif git -C "$TARGET" config --local --get core.hooksPath >/dev/null 2>&1; then
+        git -C "$TARGET" config --local --unset core.hooksPath
+    fi
+    if [ "$HOOKS_EXISTED" = 0 ]; then
+        rm -rf "${COMMON:?}/monitorex-hooks"
+    fi
+    ls -A "$TARGET" 2>/dev/null | while IFS= read -r d; do   # empty folders this run created (.plans)
+        grep -qxF "$d" "$SNAP/top" 2>/dev/null || { [ -d "$TARGET/$d" ] && rmdir "$TARGET/$d" 2>/dev/null; }
+    done
+    say "settings.json, .gitattributes, .gitignore, info/exclude and core.hooksPath are as before this run" >&2
+    if [ "$HOOKS_EXISTED" = 1 ]; then
+        say "the git hooks directory existed before this run — left in place (protection stays on)" >&2
+        say "to remove a half-finished older install by hand: git config --local --unset core.hooksPath," >&2
+        say "  delete .git/monitorex-hooks and the vibe-flow hooks in .claude/settings.json" >&2
+    fi
+    say "the copied scripts/, githooks/, .claude/hooks/ and .gitguards.conf stay; they are inactive" >&2
+}
+trap 'rollback; rm -rf "${SNAP:?}"' EXIT
+trap 'rollback; exit 130' INT
+trap 'rollback; exit 143' TERM
+trap 'rollback; exit 129' HUP
+ACTIVATING=1
+
 # ── 3. Claude Code harness hook ──────────────────────────────────────────────
 head_ "3. Claude Code hook (blocks git add)"
 "$GG_PY" "$GG/settings-merge.py" "$TARGET" | sed 's/^/  /'
+[ "${PIPESTATUS[0]}" = 0 ] || die "settings-merge.py failed (see above) — the Claude hooks are not registered"
+after settings "$TARGET/.claude/settings.json"; after ignore "$TARGET/.gitignore"; after exclude "$COMMON/info/exclude"
 
 # ── 3b. Line endings of the kit (.gitattributes) ─────────────────────────────
 # A marked eol=lf block for the kit's paths: a clone on Windows (core.autocrlf=true)
 # would otherwise check the scripts out with CRLF, and bash fails on $'\r'.
 head_ "3b. .gitattributes (kit scripts stay LF on every OS)"
 "$GG_PY" "$GG/attributes.py" "$TARGET" || die "could not write the kit's block into .gitattributes (see above)"
+after attrs "$TARGET/.gitattributes"
 say "= .gitattributes: vibe-flow block up to date"
 
 # ── 4. Install git hooks outside the working tree ────────────────────────────
 head_ "4. git hooks"
 bash "$TARGET/scripts/install-git-guards.sh" | sed 's/^/  /'
+[ "${PIPESTATUS[0]}" = 0 ] || die "install-git-guards.sh failed (see above) — the git hooks are not installed"
 
 # ── 5. The guard really blocks (self-test) ───────────────────────────────────
 # Fail-open stays (the owner's decision), silence goes: an install whose guard cannot
@@ -123,16 +210,7 @@ if ! ST_OUT=$(bash "$GG/selftest.sh" "$TARGET"); then
     die "the install FAILED: the PreToolUse guard does not block on this machine (reason above). Fix it and run again"
 fi
 say "$ST_OUT"
-
-# ── 6. Acceptance ────────────────────────────────────────────────────────────
-head_ "6. Acceptance"
-if bash "$TARGET/scripts/test-git-guards.sh" > /tmp/gg-accept.log 2>&1; then
-    tail -3 /tmp/gg-accept.log | sed 's/^/  /'
-    say "✅ acceptance passed"
-else
-    tail -25 /tmp/gg-accept.log | sed 's/^/  /'
-    die "acceptance FAILED — the deployment counts as unsuccessful. Log: /tmp/gg-accept.log"
-fi
+INSTALL_OK=1
 
 # An embedded run (vibe-flow init) writes CLAUDE.md and handles the commit
 # message itself — our own "manual steps" here would only confuse.

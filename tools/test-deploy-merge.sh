@@ -43,6 +43,13 @@ case "$*" in
     "pr checks "*)                      reply checks-all ;;
     "pr merge "*)                       reply merge ;;
     "pr view "*" --json mergeCommit "*) reply merged-commit ;;
+    "run list "*)                       # answered per workflow file: runs-<file>
+        wf=""; prev=""
+        for a in "$@"; do
+            case "$a" in --workflow=*) wf="${a#--workflow=}" ;; esac
+            [ "$prev" = --workflow ] && wf="$a"; prev="$a"
+        done
+        reply "runs-$wf" ;;
     *) echo "fake gh: unexpected call: $*" >&2; exit 99 ;;
 esac
 SH
@@ -81,7 +88,9 @@ scenario() {
     set_reply checks-json '[{"name":"ci","bucket":"pass"}]'
 }
 REQ='[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"},{"context":"test"}]}}]'
-run() { out="$(cd "$FAKE/work" && FAKE="$FAKE" PATH="$TMP/bin:$PATH" DEPLOY_MERGE_POLL=0 DEPLOY_MERGE_CI_START=2 DEPLOY_MERGE_DEADLINE=3 DEPLOY_MERGE_HEAD_WAIT=1 bash "$TMP/scripts/deploy-merge.sh" "$@" 2>&1)"; rc=$?; }
+# DL: a longer deadline for cases that must end on the CI_START refusal, not on exit 3;
+# CS=0: refuse a missing run at the first look (keeps those cases fast).
+run() { out="$(cd "$FAKE/work" && FAKE="$FAKE" PATH="$TMP/bin:$PATH" DEPLOY_MERGE_POLL=0 DEPLOY_MERGE_CI_START="${CS:-2}" DEPLOY_MERGE_DEADLINE="${DL:-3}" DEPLOY_MERGE_HEAD_WAIT=1 bash "$TMP/scripts/deploy-merge.sh" "$@" 2>&1)"; rc=$?; }
 merged() { grep -q '^pr merge' "$FAKE/log" || grep -q '^admin-only-merge' "$FAKE/log"; }
 refused() { # $1 test name, $2 substring the reason must contain
     if [ "$rc" = 1 ] && ! merged && printf '%s' "$out" | grep -qF -- "$2"; then
@@ -90,6 +99,31 @@ refused() { # $1 test name, $2 substring the reason must contain
         bad "$1 (rc=$rc, merge called: $(merged && echo yes || echo no)): $out"
     fi
 }
+
+# GitHub Free, private repository: the branch rules endpoint answers this 403 (verbatim from
+# two student reports). The workflows are read from the approved commit, so a Free case is a
+# real git repository: free_scenario → wf <file> <content>… → free_commit (sets FREE_SHA and
+# the PR at it) → runs <file> <json>… → run wt/x "$FREE_SHA" main.
+FREE_403='gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)'
+GREEN='[{"status":"completed","conclusion":"success"}]'
+free_scenario() {
+    scenario; rm -f "$FAKE/work/.github/workflows/test.yml"
+    set_reply rules '' 1 "$FREE_403"
+    set_reply classic '' 1 "$FREE_403"
+}
+wf() { printf '%b' "$2" > "$FAKE/work/.github/workflows/$1"; }
+free_commit() {
+    git -C "$FAKE/work" init -q \
+        && git -C "$FAKE/work" add -A \
+        && git -C "$FAKE/work" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false \
+               -c core.hooksPath=/dev/null commit -q --allow-empty -m t \
+        || { echo "free_commit: git failed" >&2; exit 1; }
+    FREE_SHA=$(git -C "$FAKE/work" rev-parse HEAD)
+    set_reply list "$(pr_json main wt/x "$FREE_SHA")"
+}
+runs() { set_reply "runs-$1" "$2"; }
+ran_for() { grep -q -- "^run list .*--workflow=$1 " "$FAKE/log"; }
+free_merged() { [ "$rc" = 0 ] && grep -qx "pr merge 7 --merge --match-head-commit $FREE_SHA" "$FAKE/log"; }
 
 echo "== usage"
 scenario; run wt/x
@@ -236,6 +270,127 @@ scenario; set_reply merge '' 1 'GraphQL: Pull request is not mergeable: conflict
 run wt/x "$SHA" main
 [ "$rc" = 1 ] && ! grep -q '^admin-only-merge' "$FAKE/log" && printf '%s' "$out" | grep -qF 'conflicts' \
     && ok "other merge refusal → refused verbatim, no --admin path" || bad "conflict: rc=$rc $out"
+
+echo "== GitHub Free (private repository): no branch rules, proof by workflow runs"
+free_scenario
+wf test.yml 'on:\n  pull_request:\n  push:\n    branches: [main]\n'
+wf lint.yml 'on: [push]\n'
+free_commit; runs test.yml "$GREEN"; runs lint.yml '[{"status":"completed","conclusion":"success"},{"status":"completed","conclusion":"skipped"}]'
+run wt/x "$FREE_SHA" main
+free_merged && printf '%s' "$out" | grep -qF 'GitHub Free' \
+    && grep -qx -- "run list --commit $FREE_SHA --workflow=test.yml --branch wt/x --json status,conclusion --limit 50" "$FAKE/log" \
+    && ran_for lint.yml \
+    && ok "403 'make this repository public' + every push/pull_request workflow green on the sha → merged with --match-head-commit" \
+    || bad "free green: rc=$rc $out"
+scenario
+run wt/x "$SHA" main
+[ "$rc" = 0 ] && merged && ! grep -q '^run list' "$FAKE/log" \
+    && ok "branch rules readable (not Free) → no workflow-run proof, the old path" || bad "not free: rc=$rc $out"
+
+echo "== other errors of the rules endpoint still refuse"
+scenario; set_reply rules '' 1 'gh: Resource not accessible by integration (HTTP 403)'
+run wt/x "$SHA" main
+refused "403 'Resource not accessible' → refused" "Resource not accessible"
+scenario; set_reply rules '' 1 'gh: Upgrade to GitHub Pro to enable this feature. (HTTP 403)'
+run wt/x "$SHA" main
+refused "403 without 'make this repository public' → refused" "rules of branch main"
+scenario; set_reply rules '' 1 'gh: Server Error (HTTP 500)'
+run wt/x "$SHA" main
+refused "500 → refused" "HTTP 500"
+scenario; set_reply rules '' 1 'gh: make this repository public (HTTP 500)'
+run wt/x "$SHA" main
+refused "the phrase without HTTP 403 → refused" "HTTP 500"
+
+echo "== GitHub Free: red, incomplete or missing runs refuse"
+free_scenario
+wf test.yml 'on: [push, pull_request]\n'; wf other.yml 'on: push\n'
+free_commit; runs test.yml '[{"status":"completed","conclusion":"success"},{"status":"completed","conclusion":"failure"}]'; runs other.yml "$GREEN"
+run wt/x "$FREE_SHA" main
+refused "Free: another workflow green, a required one failed → refused naming it" "test.yml (failure)"
+free_scenario
+wf test.yml 'on: push\n'; free_commit
+runs test.yml '[{"status":"completed","conclusion":"neutral"}]'
+run wt/x "$FREE_SHA" main
+refused "Free: a neutral run → refused" "test.yml (neutral)"
+free_scenario
+wf test.yml 'on: push\n'; free_commit
+page=""; for _ in $(seq 50); do page="$page${page:+,}{\"status\":\"completed\",\"conclusion\":\"success\"}"; done
+runs test.yml "[$page]"
+run wt/x "$FREE_SHA" main
+refused "Free: a full page of 50 runs → refused (completeness not proven)" "completeness not proven"
+free_scenario
+wf test.yml 'on: push\n'; free_commit; runs test.yml "$GREEN"
+set_reply checks-required "ext${TAB}fail${TAB}1m${TAB}u${TAB}" 1
+run wt/x "$FREE_SHA" main
+refused "Free: an external PR check red → refused by the PR-check gate first" "ext"
+! grep -q '^run list' "$FAKE/log" && ok "Free: the PR-check gate runs before the workflow-run proof" || bad "gate order: $(cat "$FAKE/log")"
+free_scenario
+wf test.yml 'on: push\n'; wf deploy.yml 'on:\n  push:\n    paths: [infra/**]\n'
+free_commit; runs test.yml "$GREEN"
+DL=8 run wt/x "$FREE_SHA" main
+refused "Free: a required workflow never gets a run → refused naming it" "deploy.yml"
+printf '%s' "$out" | grep -qF "gh pr merge 7 --merge --match-head-commit $FREE_SHA" \
+    && [ "$(grep -c -- '--workflow=deploy.yml' "$FAKE/log")" -ge 2 ] \
+    && ok "Free: … after waiting CI_START, with the ready manual merge command" || bad "manual command: $out"
+free_scenario
+wf test.yml 'on: push\n'; free_commit
+runs test.yml '[{"status":"completed","conclusion":"skipped"},{"status":"completed","conclusion":"skipped"}]'
+CS=0 DL=8 run wt/x "$FREE_SHA" main
+refused "Free: only skipped runs → refused" "no successful run of test.yml"
+free_scenario
+wf test.yml 'on: push\n'; free_commit; set_reply runs-test.yml '' 1 'HTTP 502'
+CS=0 DL=8 run wt/x "$FREE_SHA" main
+refused "Free: gh run list fails → counts as no runs, refused" "no successful run of test.yml"
+free_scenario
+wf test.yml 'on: push\n'; free_commit
+runs test.yml '[{"status":"in_progress","conclusion":""},{"status":"completed","conclusion":"success"}]'
+run wt/x "$FREE_SHA" main
+[ "$rc" = 3 ] && ! merged && printf '%s' "$out" | grep -qF 'test.yml' \
+    && ok "Free: a run still in progress at the deadline → exit 3 naming it, nothing merged" || bad "free deadline: rc=$rc $out"
+free_scenario
+wf test.yml 'on: push\n'; free_commit
+printf '%s\n' '[{"status":"queued","conclusion":""}]' > "$FAKE/runs-test.yml.1.out"
+printf '%s\n' "$GREEN" > "$FAKE/runs-test.yml.2.out"
+run wt/x "$FREE_SHA" main
+free_merged && [ "$(grep -c -- '--workflow=test.yml' "$FAKE/log")" -ge 2 ] \
+    && ok "Free: a queued run → waits, merges once it is green" || bad "free wait: rc=$rc $out"
+
+echo "== GitHub Free: which workflow files must prove themselves"
+form=0
+for content in 'on: push\n' 'on: [push]\n' 'on:\n  push:\n    branches: [main]\n' '"on": {push: {branches: [main]}}\n' \
+               'on:\n  pull_request:\n    types: [opened]\n'; do
+    form=$((form + 1))
+    free_scenario; wf ci.yml "$content"; free_commit
+    CS=0 DL=8 run wt/x "$FREE_SHA" main
+    refused "Free: trigger form $form (${content%\\n}) → required" "ci.yml"
+done
+free_scenario
+wf manual.yml '# runs by hand, never on push or pull_request\non:\n  workflow_dispatch:\njobs:\n  a:\n    runs-on: ubuntu-latest  # pull_request\n'
+wf test.yml 'on: push\n'
+free_commit; runs test.yml "$GREEN"
+run wt/x "$FREE_SHA" main
+free_merged && ! ran_for manual.yml \
+    && ok "Free: a workflow_dispatch-only file (push only in comments) → exempt, merged" || bad "free exempt: rc=$rc $out"
+free_scenario; free_commit
+run wt/x "$FREE_SHA" main
+free_merged && ! grep -q '^run list' "$FAKE/log" \
+    && ok "Free: no .github/workflows in the approved commit → merged as a project without CI" || bad "free no ci: rc=$rc $out"
+free_scenario
+wf test.yml 'on: push\n'; free_commit
+wf test.yml 'on:\n  workflow_dispatch:\n'
+CS=0 DL=8 run wt/x "$FREE_SHA" main
+refused "Free: files are read from the approved commit, not the working tree" "test.yml"
+free_scenario
+wf test.yml 'on: push\n'; free_commit; runs test.yml "$GREEN"
+wf late.yml 'on: push\n'
+run wt/x "$FREE_SHA" main
+free_merged && ! ran_for late.yml \
+    && ok "Free: a workflow only in the working tree (not in the commit) → not required" || bad "free worktree-only: rc=$rc $out"
+free_scenario
+wf test.yml 'on: push\n'; free_commit; runs test.yml "$GREEN"
+out="$(cd "$FAKE/work" && FAKE="$FAKE" PATH="$TMP/crlf:$TMP/bin:$PATH" DEPLOY_MERGE_POLL=0 DEPLOY_MERGE_CI_START=2 DEPLOY_MERGE_DEADLINE=3 DEPLOY_MERGE_HEAD_WAIT=1 bash "$TMP/scripts/deploy-merge.sh" wt/x "$FREE_SHA" main 2>&1)"; rc=$?
+free_merged && grep -q -- '--workflow=test.yml --branch' "$FAKE/log" \
+    && ok "Free: CRLF from Python → workflow names still match, merged" || bad "free crlf: rc=$rc $out"
 
 echo
 echo "deploy-merge: $((total - fails)) of $total passed"

@@ -39,6 +39,26 @@ na() {   # $1 = case, $2 = reason
 mkdir -p "$TMP/ln-probe"; : > "$TMP/ln-probe/t"; ln -s "$TMP/ln-probe/t" "$TMP/ln-probe/l" 2>/dev/null
 if [ -L "$TMP/ln-probe/l" ]; then REAL_SYMLINKS=1; else REAL_SYMLINKS=0; fi
 
+# Native Windows: Python from python.org installs python.exe only, and a bare `python3`
+# then reaches the Microsoft Store alias (rc 49), failing dozens of cases. The kit's own
+# resolver (pyenv.sh) finds the real one; a python3 shim to it goes first on PATH before
+# any case runs. Cases that put their own stubs first on PATH still win over it.
+if [ "$IS_WIN" = 1 ]; then
+    # In a subshell: gg_python exports PYTHONUTF8/PYTHONIOENCODING, which the suite's
+    # encoding cases must not inherit. Prints the real Python only when python3 is fake.
+    _gg_real=$( . "$ROOT/scripts/git-guards/pyenv.sh"
+        gg_python >/dev/null 2>&1 || exit 0
+        _p3=$(command -v python3 2>/dev/null) && _gg_py_probe "$_p3" && exit 0
+        p=$GG_PY; command -v cygpath >/dev/null 2>&1 && p=$(cygpath -u "$p")
+        printf '%s' "$p" )
+    if [ -n "$_gg_real" ]; then
+        mkdir -p "$TMP/py3shim"
+        printf '#!/bin/sh\nexec "%s" "$@"\n' "$_gg_real" > "$TMP/py3shim/python3"
+        chmod +x "$TMP/py3shim/python3"
+        PATH="$TMP/py3shim:$PATH"; export PATH
+        echo "  (python3 is not a real Python here — shim to $_gg_real)"
+    fi
+fi
 # The real interpreter, resolved before any case puts stubs first on PATH.
 PYBIN=$(command -v python3)
 REALPY=$(python3 -c 'import sys; print(sys.executable)')
@@ -717,10 +737,14 @@ out=$(bash "$D/scripts/wt-new.sh" payment-fix 2>&1); rc=$?
     && ok "merged on GitHub — not \"already started\" (fetch runs before the check)" || bad "early fetch" "$out"
 
 git -C "$D" config protocol.ext.allow always
-git -C "$D" remote set-url origin "ext::sleep 30"     # a remote that hangs
+git -C "$D" remote set-url origin "ext::sleep 120"    # a remote that hangs (far past either budget)
 printf 'GG_FETCH_TIMEOUT=2\nGG_DEPS_INSTALL_CMD="mkdir -p node_modules && touch node_modules/.installed"\n' > "$D/.gitguards.conf"
 T0=$SECONDS; out=$($TO bash "$D/scripts/wt-new.sh" d5 2>&1); rc=$?; T=$((SECONDS-T0))
-[ $rc -eq 0 ] && [ $T -lt 15 ] && echo "$out" | grep -q 'within 2s' \
+# Native Windows starts processes and kills the hung fetch slowly (17–20 s seen on
+# student machines): 45 s there, 15 s elsewhere. The remote sleeps 120 s, so a watchdog
+# that does not fire still fails the case on both.
+FT_BUDGET=15; [ "$IS_WIN" = 1 ] && FT_BUDGET=45
+[ $rc -eq 0 ] && [ $T -lt $FT_BUDGET ] && echo "$out" | grep -q 'within 2s' \
     && ok "hanging fetch is cut off by the timeout (${T}s)" || bad "fetch timeout" "rc=$rc ${T}s $out"
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1112,13 +1136,17 @@ mkdir -p "$TMP/pa-out"
 PA_GOOD=$'# План\n\n## 🧑‍⚖️ Внешнее ревью Codex — раунд 1\n\nГейт: ✅ пройден — ok\n'
 PA_EN=$'# Plan\n\n## External review Codex\n\nGate: ✅ passed\n'
 pa_in() {   # name plan isAgent [extra-json] [filePath]
+    # The plan goes through a FILE: Git Bash rewrites /tmp/… inside argv of a native
+    # program, so a plan passed as an argument is not the text the hook really gets.
+    printf '%s' "$2" > "$TMP/pa-in.plan"
     python3 -c 'import json,sys
-n,plan,ia,extra,fp=sys.argv[1:6]
+n,planf,ia,extra,fp=sys.argv[1:6]
+plan=open(planf,encoding="utf-8",newline="").read()
 d={"session_id":"sess-1","transcript_path":"/x.jsonl","cwd":"/tmp","hook_event_name":"PostToolUse",
    "permission_mode":"default","tool_name":"ExitPlanMode","tool_input":{},"tool_use_id":"toolu_1",
    "tool_response":{"filePath":fp,"plan":plan,"isAgent":ia=="true","hasTaskTool":True}}
 d.update(json.loads(extra or "{}"))
-print(json.dumps(d))' "$1" "$2" "$3" "${4:-}" "${5:-$GG_PLANS_DIR/$1}"
+print(json.dumps(d))' "$1" "$TMP/pa-in.plan" "$3" "${4:-}" "${5:-$GG_PLANS_DIR/$1}"
 }
 pa_run() { pa_in "$@" | CLAUDE_PROJECT_DIR="$PA" bash "$CH/plan-approved.sh"; }
 pa_block() { python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("decision")=="block" else 1)' 2>/dev/null; }
@@ -1382,6 +1410,78 @@ out=$(pa_py '(lambda r: "OK" if r[0] else "NO " + r[1])(m.accept_repo(args[0], a
 case "$out" in NO*outside*) ok "accept_repo: HOME prefix trap (/h/u vs /h/u2) — commonpath, not startswith" ;; *) bad "accept_repo prefix" "$out" ;; esac
 out=$(HOME= pa_py '(lambda r: "OK" if r[0] else "NO " + r[1])(m.accept_repo(args[0], args[1]))' "$PAH/dev/a" "")
 case "$out" in NO*) ok "accept_repo: empty HOME — refused (fail-closed)" ;; *) bad "accept_repo empty HOME" "$out" ;; esac
+
+# Git Bash targets in simulated Windows mode, on every OS: the hook's own WINDOWS flag,
+# ntpath for os.path, a fake cygpath and a fake temp dir. Students on Git Bash had
+# /tmp/… targets refused "outside HOME": only /tmp is translated, through cygpath, and
+# only when cygpath agrees with the hook's own temp dir; nothing else without a drive
+# letter reaches cygpath (a link in the MSYS root must not pick the repository).
+pa_win() {   # pa_win <expr over m, calls, args> [args…]; env PA_WIN_TEMP, PA_WIN_NOGP
+    PYTHONIOENCODING=utf-8 "$PYBIN" -B - "$CH/plan-approved.py" "$ROOT/scripts/git-guards" "$@" <<'PY3'
+import importlib.util, ntpath, os, sys, types
+hook, ggdir, expr, args = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+sys.path.insert(0, ggdir)
+import gg_paths
+TEMP = "C:/Users/u/AppData/Local/Temp"
+calls = []
+def fake_cygpath(p):
+    calls.append(p)
+    return {"/tmp": TEMP, "/scratch": "C:/Users/u/dev/prod"}.get(p, "C:/Users/u/dev/prod")
+gg_paths._configure(windows=True, cygpath=fake_cygpath)
+spec = importlib.util.spec_from_file_location("pa", hook)
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+class _Os:
+    path = ntpath
+    def __getattr__(self, k):
+        return getattr(os, k)
+m.os = _Os()
+m.WINDOWS = True
+m.tempfile = types.SimpleNamespace(gettempdir=lambda: os.environ.get("PA_WIN_TEMP", TEMP))
+if os.environ.get("PA_WIN_NOGP"):
+    m.gp = None
+print(eval(expr))
+PY3
+}
+pw_exp() { pa_win 'm.expand_target(args[0], "C:/Users/u")' "$1"; }
+[ "$(pw_exp /tmp/x)" = 'C:\Users\u\AppData\Local\Temp\x' ] \
+    && ok "Git Bash target /tmp/x → the hook's temp dir (cygpath agrees with tempfile)" || bad "Git Bash /tmp target" "$(pw_exp /tmp/x)"
+[ "$(pw_exp /c/Users/u/dev/a)" = 'C:\Users\u\dev\a' ] \
+    && ok "Git Bash target /c/… — drive form, as before" || bad "Git Bash drive target" "$(pw_exp /c/Users/u/dev/a)"
+out=$(pa_win '(m.expand_target(args[0], "C:/Users/u"), calls)' /tmp/scratch/a)
+[ "$out" = "('C:\\\\Users\\\\u\\\\AppData\\\\Local\\\\Temp\\\\scratch\\\\a', ['/tmp'])" ] \
+    && ok "Git Bash target /tmp/scratch/a — only /tmp goes through cygpath, the rest stays a real path" || bad "Git Bash /tmp only through cygpath" "$out"
+out=$(pa_win '(m.expand_target(args[0], "C:/Users/u"), calls)' /scratch)
+[ "$out" = "(None, [])" ] \
+    && ok "Git Bash target /scratch (a link in the MSYS root) — refused, cygpath never asked" || bad "Git Bash /scratch" "$out"
+for raw in '/tmp/../c/Users/u/dev/p' '/tmp/./x' '/tmp//x' '/tmp/a\..\..\dev' '/tmp/c:/x' '/tmp/x/..' '/usr/x' '/etc/x' '/'; do
+    out=$(pw_exp "$raw")
+    [ "$out" = None ] && ok "Git Bash target '$raw' — refused" || bad "Git Bash target '$raw'" "$out"
+done
+out=$(PA_WIN_TEMP='C:/Users/u/Other' pw_exp /tmp/x)
+[ "$out" = None ] && ok "Git Bash /tmp: cygpath disagrees with the hook's temp dir — refused" || bad "Git Bash /tmp mismatch" "$out"
+out=$(PA_WIN_NOGP=1 pw_exp /tmp/x)
+[ "$out" = None ] && ok "Git Bash /tmp: gg_paths not loaded — refused, never the old drive guess" || bad "Git Bash /tmp no gg_paths" "$out"
+out=$(pa_win '(lambda r: "OK" if r[0] else "NO " + r[1])(m.accept_repo(args[0], "C:/Users/u"))' /scratch)
+case "$out" in NO*"MSYS path"*) ok "accept_repo: untranslatable MSYS path — its own reason" ;; *) bad "accept_repo MSYS reason" "$out" ;; esac
+for t in '`C:/Users/A B/dev/x`' '`/c/Users/A B/dev/x`' '`~/dev/my app`'; do
+    [ "$(pa_win 'm.target_repos(args[0])' "$(printf '# T\nРепозиторий: %s\n## A\n' "$t")")" = "['${t//\`/}']" ] \
+        && [ "$(pa_win 'm._target_like(args[0])' "${t//\`/}")" = True ] \
+        && ok "target_repos: a space inside backticks is kept ($t)" || bad "target_repos space $t" "$(pa_win 'm.target_repos(args[0])' "$(printf '# T\nРепозиторий: %s\n## A\n' "$t")")"
+done
+# tab, NBSP U+00A0, LINE SEPARATOR U+2028, IDEOGRAPHIC SPACE U+3000 (UTF-8 bytes: bash 3.2 has no \u)
+for sp in '\t' '\302\240' '\342\200\250' '\343\200\200'; do
+    out=$(pa_win '(lambda r: "OK" if r[0] else "NO " + r[1])(m.accept_repo(m.target_repos(args[0])[0], "C:/Users/u"))' "$(printf "# T\nРепозиторий: \`~/dev/a${sp}b\`\n## A\n")")
+    case "$out" in NO*relative*) ok "target_repos: '$sp' inside backticks — refused (only U+0020 is a space there)" ;; *) bad "target_repos odd space $sp" "$out" ;; esac
+done
+# The native witness: on Git Bash itself the target is read from a FILE (argv and the
+# environment of a native program are rewritten by MSYS, a file is not) and must land
+# where cygpath puts the suite's own temp dir.
+if [ "$IS_WIN" = 1 ]; then
+    printf '%s' "$PAH/dev/a" > "$TMP/pa-raw"
+    got=$(pa_py 'm.expand_target(open(args[0], encoding="utf-8").read(), "")' "$TMP/pa-raw")
+    same_path "$got" "$(cygpath -m "$PAH/dev/a")" \
+        && ok "native Git Bash: target $PAH/dev/a from a file → $(cygpath -m "$PAH/dev/a")" || bad "native Git Bash /tmp target" "$got"
+fi
 
 # Integration
 for n in rp1.md rp2.md rp3.md rp4.md rp5.md rp6.md rp7.md rp8.md; do echo plan > "$GG_PLANS_DIR/$n"; done
@@ -1874,6 +1974,23 @@ print(len(c), sum(1 for m,cm,t in c if m=="Edit|Write|MultiEdit" and t==120))' "
     ! echo "$out" | grep -q '^GG_POST_EDIT_TESTS=' && ! echo "$out" | grep -q '^GG_PLAN_REQUIRED_NEW=' \
         && echo "$out" | grep -qx 'GG_PLAN_GATE="githooks/plan-gate.sh"' && ok "detect: no test runner / no migrations — no GG_POST_EDIT_TESTS / GG_PLAN_REQUIRED_NEW" || bad "detect without runner" "$out"
 
+    # GG_PROTECTED without origin/HEAD (a fresh `git init` is on master on many machines).
+    dprot() { python3 "$KIT/detect.py" "$1" 2>/dev/null | sed -n 's/^GG_PROTECTED="\(.*\)"$/\1/p'; }
+    DP="$TMP/dp"
+    for c in "master|master" "main|main" "trunk|trunk" "release+stable|main"; do
+        b=${c%%|*}; want=${c##*|}; rm -rf "$DP"; mkdir -p "$DP"; git -C "$DP" init -q
+        git -C "$DP" symbolic-ref HEAD "refs/heads/$b"     # unborn, as right after git init
+        [ "$(dprot "$DP")" = "$want" ] && ok "detect: no remote, current branch '$b' → GG_PROTECTED=$want" || bad "detect GG_PROTECTED $b" "$(dprot "$DP")"
+    done
+    python3 "$KIT/detect.py" "$DP" 2>&1 >/dev/null | grep -q "cannot be GG_PROTECTED" \
+        && ok "detect: an unsupported branch name — said out loud, not written" || bad "detect unsupported branch message"
+    rm -rf "$DP"; mkrepo "$DP"; git -C "$DP" branch -q -m wtx
+    git -C "$DP" update-ref refs/remotes/origin/master HEAD
+    [ "$(dprot "$DP")" = master ] && ok "detect: origin/master without origin/HEAD → master" || bad "detect origin/master" "$(dprot "$DP")"
+    git -C "$DP" update-ref refs/remotes/origin/HEAD HEAD; git -C "$DP" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+    git -C "$DP" update-ref refs/remotes/origin/main HEAD
+    [ "$(dprot "$DP")" = master ] && ok "detect: origin/HEAD still wins over origin/main" || bad "detect origin/HEAD" "$(dprot "$DP")"
+
     # install.sh itself: a copy of the kit with a stub acceptance (the real one is this file)
     # Every top-level file of the kit travels along (detect.py, settings-merge.py and,
     # from 1.3.0, attributes.py and selftest.sh): install.sh calls them by path.
@@ -1892,6 +2009,69 @@ print(len(c), sum(1 for m,cm,t in c if m=="Edit|Write|MultiEdit" and t==120))' "
     out=$(GG_EMBEDDED=1 bash "$FK/install.sh" "$IT" 2>&1); rc=$?
     [ $rc -eq 0 ] && [ "$(head -1 "$IT/.gitguards.conf")" = "# edited by a human" ] && cmp -s "$IT/.claude/settings.json" "$TMP/it.settings" \
         && ok "install.sh rerun — existing .gitguards.conf not overwritten, settings.json unchanged" || bad "install.sh rerun" "$out"
+
+    # Acceptance runs FIRST; the activation (steps 3–5) is undone when it does not finish —
+    # only what this run switched on (students were left half-installed on Windows).
+    gone() { [ ! -e "$1/.gitguards.conf" ] && [ ! -e "$1/scripts" ] && [ ! -e "$1/.claude" ] && [ ! -e "$1/.git/monitorex-hooks" ] \
+             && ! git -C "$1" config --local --get core.hooksPath >/dev/null; }
+    plain() {   # nothing of the kit switched on: no registration, hooksPath, hooks dir, .plans
+        [ ! -e "$1/.claude/settings.json" ] && [ ! -e "$1/.gitattributes" ] && [ ! -e "$1/.git/monitorex-hooks" ] \
+            && [ ! -e "$1/.plans" ] && ! git -C "$1" config --local --get core.hooksPath >/dev/null
+    }
+    FA="$TMP/fk-acc"; fake_kit "$FA"
+    printf '#!/usr/bin/env bash\necho "== first section =="\necho "  ok   - a"\necho "== second section =="\necho "  FAIL - broken case: why"\nexit 1\n' > "$FA/files/scripts/test-git-guards.sh"
+    R1="$TMP/ri1"; mkrepo "$R1"
+    out=$(GG_EMBEDDED=1 bash "$FA/install.sh" "$R1" 2>&1); rc=$?
+    [ $rc -ne 0 ] && gone "$R1" && ok "install.sh: acceptance fails — nothing in the project changed (no files, hooks, hooksPath)" || bad "install.sh acceptance first" "rc=$rc $out"
+    echo "$out" | grep -q '\[2\] second section' && echo "$out" | grep -q 'FAIL - broken case' \
+        && ok "install.sh: acceptance progress — numbered sections and FAIL lines reach the console" || bad "install.sh acceptance progress" "$out"
+    FN="$TMP/fk-env"; fake_kit "$FN"
+    printf '#!/usr/bin/env bash\n[ -z "${GG_SUITE_ONLY:-}" ] || { echo "  FAIL - shortened by GG_SUITE_ONLY"; exit 1; }\necho "  passed: 1   failed: 0"\n' > "$FN/files/scripts/test-git-guards.sh"
+    R0="$TMP/ri0"; mkrepo "$R0"
+    out=$(GG_SUITE_ONLY=guard GG_EMBEDDED=1 bash "$FN/install.sh" "$R0" 2>&1); rc=$?
+    [ $rc -eq 0 ] && ok "install.sh: GG_SUITE_ONLY from the caller does not shorten the acceptance" || bad "install.sh GG_SUITE_ONLY" "rc=$rc $out"
+    FS="$TMP/fk-self"; fake_kit "$FS"; printf '#!/usr/bin/env bash\necho "self-test: no"\nexit 1\n' > "$FS/selftest.sh"
+    R2="$TMP/ri2"; mkrepo "$R2"
+    out=$(GG_EMBEDDED=1 bash "$FS/install.sh" "$R2" 2>&1); rc=$?
+    [ $rc -ne 0 ] && plain "$R2" && [ -f "$R2/.gitguards.conf" ] && echo "$out" | grep -q 'undoing what this run switched on' \
+        && ok "install.sh: first install, self-test fails — registration, hooks, hooksPath and .plans undone; copied files stay" || bad "install.sh first-install rollback" "rc=$rc $out"
+    R3="$TMP/ri3"; mkrepo "$R3"; git -C "$R3" config core.hooksPath my-hooks
+    out=$(GG_EMBEDDED=1 bash "$FS/install.sh" "$R3" 2>&1); rc=$?
+    [ $rc -ne 0 ] && [ "$(git -C "$R3" config --local --get core.hooksPath)" = my-hooks ] && [ ! -e "$R3/.git/monitorex-hooks" ] \
+        && ok "install.sh: a user's core.hooksPath is put back on rollback" || bad "install.sh hooksPath restore" "rc=$rc $(git -C "$R3" config --get core.hooksPath) $out"
+    hp_it=$(git -C "$IT" config --local --get core.hooksPath); cp "$IT/.claude/settings.json" "$TMP/it.s2"
+    out=$(GG_EMBEDDED=1 bash "$FS/install.sh" "$IT" 2>&1); rc=$?
+    [ $rc -ne 0 ] && [ -x "$IT/.git/monitorex-hooks/pre-push" ] && [ "$(git -C "$IT" config --local --get core.hooksPath)" = "$hp_it" ] \
+        && cmp -s "$IT/.claude/settings.json" "$TMP/it.s2" && echo "$out" | grep -q 'existed before this run' \
+        && ok "install.sh: a failed UPDATE keeps the working protection (hooks dir, hooksPath, registration)" || bad "install.sh update rollback" "rc=$rc $out"
+    FE="$TMP/fk-edit"; fake_kit "$FE"
+    printf '#!/usr/bin/env bash\necho "{\\"edited\\": 1}" > "$1/.claude/settings.json"\nexit 1\n' > "$FE/selftest.sh"
+    R4="$TMP/ri4"; mkrepo "$R4"
+    out=$(GG_EMBEDDED=1 bash "$FE/install.sh" "$R4" 2>&1); rc=$?
+    [ $rc -ne 0 ] && grep -q edited "$R4/.claude/settings.json" && echo "$out" | grep -q 'changed after this run wrote it' \
+        && ok "install.sh: settings.json edited after this run wrote it — left as is" || bad "install.sh edited settings" "rc=$rc $out"
+    FP="$TMP/fk-pipe"; fake_kit "$FP"
+    printf 'import json, os, sys\nos.makedirs(os.path.join(sys.argv[1], ".claude"), exist_ok=True)\nopen(os.path.join(sys.argv[1], ".claude", "settings.json"), "w").write("{}")\nprint("+ written")\nsys.exit(1)\n' > "$FP/settings-merge.py"
+    R5="$TMP/ri5"; mkrepo "$R5"
+    out=$(GG_EMBEDDED=1 bash "$FP/install.sh" "$R5" 2>&1); rc=$?
+    [ $rc -ne 0 ] && plain "$R5" && echo "$out" | grep -q 'settings-merge.py failed' \
+        && ok "install.sh: settings-merge.py writes then fails behind | sed — caught, undone" || bad "install.sh settings-merge pipeline" "rc=$rc $out"
+    FH="$TMP/fk-hooks"; fake_kit "$FH"
+    printf '#!/usr/bin/env bash\nC=$(cd "$(git rev-parse --git-common-dir)" && pwd)\nmkdir -p "$C/monitorex-hooks"; : > "$C/monitorex-hooks/pre-push"\necho "+ half"\nexit 1\n' > "$FH/files/scripts/install-git-guards.sh"
+    R6="$TMP/ri6"; mkrepo "$R6"
+    out=$( cd "$R6" && GG_EMBEDDED=1 bash "$FH/install.sh" "$R6" 2>&1 ); rc=$?
+    [ $rc -ne 0 ] && plain "$R6" && echo "$out" | grep -q 'install-git-guards.sh failed' \
+        && ok "install.sh: install-git-guards.sh half-writes then fails behind | sed — caught, undone" || bad "install.sh hooks pipeline" "rc=$rc $out"
+    # A signal in the activation window (Ctrl-C, a closed session): TERM here — a background
+    # job of a non-interactive shell ignores SIGINT, and an ignored signal cannot be trapped.
+    FT="$TMP/fk-term"; fake_kit "$FT"
+    printf '#!/usr/bin/env bash\necho $$ > "%s/selftest.pid"\nsleep 60\n' "$TMP" > "$FT/selftest.sh"
+    R7="$TMP/ri7"; mkrepo "$R7"; rm -f "$TMP/selftest.pid"
+    GG_EMBEDDED=1 bash "$FT/install.sh" "$R7" > "$TMP/ri7.out" 2>&1 & IP=$!
+    for _ in $(seq 1 100); do [ -s "$TMP/selftest.pid" ] && break; sleep 0.2; done
+    kill -TERM "$IP" 2>/dev/null; kill -TERM "$(cat "$TMP/selftest.pid" 2>/dev/null)" 2>/dev/null
+    wait "$IP"; rc=$?
+    [ $rc -eq 143 ] && plain "$R7" && ok "install.sh: TERM during activation — undone, exit 143" || bad "install.sh signal rollback" "rc=$rc $(cat "$TMP/ri7.out")"
 fi
 
 echo "== prepare-commit-msg: Session-Id on commits git itself creates =="

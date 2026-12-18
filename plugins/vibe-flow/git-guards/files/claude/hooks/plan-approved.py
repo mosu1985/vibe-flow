@@ -68,6 +68,16 @@ import subprocess
 import tempfile
 import time
 
+# The kit's path helpers (scripts/git-guards/gg_paths.py), here ONLY to translate a Git Bash
+# `/tmp/…` target. Not fail-open: without them such a target is refused, every other check
+# still runs.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "..", "scripts", "git-guards"))
+try:
+    import gg_paths as gp
+except Exception:                    # noqa: BLE001 — no helper: /tmp targets are refused
+    gp = None
+
 WINDOWS = sys.platform == "win32"
 # A reparse point whose tag has the "name surrogate" bit redirects to another path:
 # symlinks, junctions, WSL symlinks. Cloud placeholders (OneDrive) carry other tags
@@ -215,8 +225,11 @@ def decide(plan, found):
 
 
 TARGET_LINE = re.compile(r"^(?:Репозиторий|Repository):[ \t]*(.*)$")
-TARGET_PATH = re.compile(r"^[~/][^\s`]*$")
-DRIVE_TARGET_PATH = re.compile(r"^[A-Za-z]:[\\/][^\s`]*$")     # Windows only: C:/…, C:\…
+# A plain space (U+0020) is allowed: it only survives inside backticks (target_repos cuts an
+# unquoted token at whitespace), and Windows home folders often have one ("C:/Users/A B").
+# Tabs, line breaks and every other Unicode space stay refused.
+TARGET_PATH = re.compile(r"^[~/](?:[^\s`]| )*$")
+DRIVE_TARGET_PATH = re.compile(r"^[A-Za-z]:[\\/](?:[^\s`]| )*$")     # Windows only: C:/…, C:\…
 MAX_TARGETS = 5
 TARGETS_DEADLINE = 15.0
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
@@ -274,12 +287,51 @@ def _git_common(path):
     return os.path.realpath(out if os.path.isabs(out) else os.path.join(path, out))
 
 
+_TMP_BAD_PART = re.compile(r"[\\:]")
+
+
+def _msys_tmp(raw):
+    """Windows: the Git Bash `/tmp` or `/tmp/<rest>` → <the hook's temp dir>/<rest>; else None.
+
+    Only `/tmp` goes through cygpath — never the whole path: cygpath follows MSYS links,
+    and a link in the MSYS root or under /tmp would name a repository the user did not
+    see. The answer counts only when it is the hook's own temp dir. The rest is checked
+    on the RAW string (no `.`, `..`, empty parts, `\\`, `:`) and joined, then contained."""
+    if raw == "/tmp":
+        parts = []
+    elif raw.startswith("/tmp/"):
+        parts = raw[5:].split("/")
+        if parts[-1] == "":
+            parts.pop()                          # one trailing slash
+    else:
+        return None
+    if any(c in ("", ".", "..") or _TMP_BAD_PART.search(c) for c in parts):
+        return None
+    if gp is None:
+        return None
+    root = gp.to_native("/tmp")
+    if not root:
+        return None
+    try:
+        root_r = os.path.realpath(root)
+        if os.path.normcase(root_r) != os.path.normcase(os.path.realpath(tempfile.gettempdir())):
+            return None
+    except (OSError, ValueError):
+        return None
+    p = os.path.join(root_r, *parts) if parts else root_r
+    return p if _within(os.path.normpath(p), root_r) else None
+
+
 def expand_target(raw, home):
-    """`~` / `~/…` against the given home (not the process HOME); `~user` → None."""
+    """`~` / `~/…` against the given home (not the process HOME); `~user` → None.
+    Windows: `/x/…` → `X:/…`; `/tmp/…` → the temp dir (_msys_tmp); any other MSYS path
+    without a drive letter (`/usr/…`, `/scratch`) → None."""
     if raw == "~" or raw.startswith("~/") or (WINDOWS and raw.startswith("~\\")):
         return os.path.abspath(os.path.join(home, raw[2:]))
     if raw.startswith("~"):
         return None
+    if WINDOWS and raw.startswith("/") and not raw.startswith("//") and not _MSYS_DRIVE.match(raw):
+        return _msys_tmp(raw)
     return os.path.abspath(_native_drive(raw))
 
 
@@ -334,7 +386,10 @@ def accept_repo(raw, home):
     home_r = os.path.realpath(home)
     p = expand_target(raw, home)
     if p is None:
-        return None, "~user paths are not supported — write ~/… or an absolute path"
+        if raw.startswith("~"):
+            return None, "~user paths are not supported — write ~/… or an absolute path"
+        return None, ("MSYS path could not be translated — write the Windows path (C:/…) "
+                      "or ~/…")
     # Physical location against the physical HOME: an 8.3 HOME (C:\Users\RUNNER~1)
     # and its long form are the same place. A link is refused below anyway.
     if not _within(os.path.realpath(p), home_r):
