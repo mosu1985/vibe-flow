@@ -1417,9 +1417,15 @@ case "$out" in NO*) ok "accept_repo: empty HOME — refused (fail-closed)" ;; *)
 # only when cygpath agrees with the hook's own temp dir; nothing else without a drive
 # letter reaches cygpath (a link in the MSYS root must not pick the repository).
 pa_win() {   # pa_win <expr over m, calls, args> [args…]; env PA_WIN_TEMP, PA_WIN_NOGP
-    PYTHONIOENCODING=utf-8 "$PYBIN" -B - "$CH/plan-approved.py" "$ROOT/scripts/git-guards" "$@" <<'PY3'
+    # The args go through a FILE: on Git Bash, MSYS rewrites argv of a native program
+    # (/tmp/x → C:\…\Temp\x, /usr/x → C:\Program Files\Git\usr\x) before the hook sees it.
+    local expr=$1; shift
+    printf '%s\0' "$@" > "$TMP/pa-win-args"
+    PYTHONIOENCODING=utf-8 "$PYBIN" -B - "$CH/plan-approved.py" "$ROOT/scripts/git-guards" "$expr" "$TMP/pa-win-args" <<'PY3'
 import importlib.util, ntpath, os, sys, types
-hook, ggdir, expr, args = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+hook, ggdir, expr = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(sys.argv[4], "rb") as f:
+    args = f.read().decode("utf-8").split("\0")[:-1]
 sys.path.insert(0, ggdir)
 import gg_paths
 TEMP = "C:/Users/u/AppData/Local/Temp"
