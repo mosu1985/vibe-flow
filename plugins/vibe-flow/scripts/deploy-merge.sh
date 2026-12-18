@@ -15,6 +15,12 @@
 #      none red.
 #      When nothing is reported yet but the project has a pull_request workflow, wait up to
 #      DEPLOY_MERGE_CI_START seconds for the checks to appear — then refuse ("CI did not start").
+#      GitHub Free, private repository: the branch rules endpoint answers 403 "…make this
+#      repository public…", so there are no rules to read. Then every workflow file of the
+#      approved commit that mentions push or pull_request (outside comments) must have runs on
+#      the commit from <branch>: all completed, only success/skipped, at least one success.
+#      A file with no successful run within DEPLOY_MERGE_CI_START seconds (a paths filter, a
+#      disabled workflow) is refused with the manual merge command.
 #   3. The PR is read again (the head may have moved while waiting) and merged with
 #      --match-head-commit <approved sha>. A refusal "base branch policy prohibits the merge"
 #      (a main-admin-only ruleset) goes to admin-only-merge.sh <N> <approved sha>.
@@ -165,8 +171,14 @@ fi
 
 # Every context the branch rules require must report green: `--required` above sees only the ones
 # that have already reported, and right after a push a required check may not exist yet.
-gh api "repos/{owner}/{repo}/rules/branches/$base" --paginate > "$T/rules" 2> "$T/err" \
-    || refuse "rules of branch $base not read: $(oneline < "$T/err")"
+free_plan=0
+if ! gh api "repos/{owner}/{repo}/rules/branches/$base" --paginate > "$T/rules" 2> "$T/err"; then
+    # Only this exact refusal means "no rules on this plan"; any other error stays a refusal.
+    grep -qF 'HTTP 403' "$T/err" && grep -qF 'make this repository public' "$T/err" \
+        || refuse "rules of branch $base not read: $(oneline < "$T/err")"
+    free_plan=1; echo '[]' > "$T/rules"
+    printf '%s: branch rules are not available (GitHub Free, private repository) — checking the workflow runs on %s instead\n' "$ME" "$sha"
+fi
 gh api "repos/{owner}/{repo}/branches/$base/protection/required_status_checks" > "$T/classic" 2> /dev/null || echo '{}' > "$T/classic"
 "$PY" -I - "$T/rules" "$T/classic" > "$T/need" 2> /dev/null <<'PY' || refuse "rules of branch $base not readable: unexpected response"
 import json, sys
@@ -221,6 +233,120 @@ PY
         esac
     done
 fi
+
+# GitHub Free: no branch rules name the required checks, and the PR checks above may be only the
+# ones that have registered so far. So each workflow file the approved commit runs on push or
+# pull_request must prove itself by its runs on that commit.
+RUN_LIMIT=50   # a full page means more runs may exist unseen: completeness not proven → refuse
+
+# The workflow files of $sha that mention push or pull_request outside comments → $T/wf.need, one
+# name per line. Read from the approved commit, not the working tree, blob by id (never <rev>:<path>,
+# which Git Bash rewrites). A false match only costs a refusal with the manual command.
+free_required_workflows() {
+    local mode obj name i=0
+    git ls-tree --full-tree -z "$sha" -- .github/workflows/ > "$T/wf.ls" 2> "$T/err" \
+        || refuse "workflow files of $sha not readable: $(oneline < "$T/err")"
+    "$PY" -I - "$T/wf.ls" > "$T/wf.list" 2> /dev/null <<'PY' || refuse "workflow files of $sha not readable: unexpected entry"
+import sys
+for entry in open(sys.argv[1], "rb").read().split(b"\0"):
+    if not entry:
+        continue
+    meta, tab, path = entry.partition(b"\t")
+    mode, kind, obj = meta.decode("ascii").split(" ")
+    name = path.decode("utf-8").rsplit("/", 1)[-1]
+    if kind != "blob" or not name.lower().endswith((".yml", ".yaml")):
+        continue
+    if not tab or any(c in name for c in "\t\r\n"):
+        raise SystemExit(2)
+    print(mode + "\t" + obj + "\t" + name)
+PY
+    : > "$T/wf.idx"
+    while IFS=$'\t' read -r mode obj name; do
+        i=$((i + 1))
+        git cat-file blob "$obj" > "$T/wf.$i" 2> "$T/err" \
+            || refuse "workflow $name of $sha not readable: $(oneline < "$T/err")"
+        printf '%s\t%s\t%s\n' "$i" "$mode" "$name" >> "$T/wf.idx"
+    done < <(tr -d '\r' < "$T/wf.list")
+    "$PY" -I - "$T" > "$T/wf.need" 2> /dev/null <<'PY' || refuse "workflow files of $sha not readable: unexpected content"
+import os, re, sys
+d = sys.argv[1]
+trigger = re.compile(r"(?<![A-Za-z0-9_])(push|pull_request)(?![A-Za-z0-9_])")
+comment = re.compile(r"(^|\s)#.*")
+for line in open(os.path.join(d, "wf.idx")).read().split("\n"):
+    if not line:
+        continue
+    i, mode, name = line.split("\t", 2)
+    text = open(os.path.join(d, "wf." + i), "rb").read().decode("utf-8", "replace")
+    code = "\n".join(comment.sub(r"\1", l) for l in text.splitlines())
+    if mode == "120000" or trigger.search(code):   # a symlink cannot be read here: required
+        print(name)
+PY
+    tr -d '\r' < "$T/wf.need" > "$T/wf.need.u" && mv "$T/wf.need.u" "$T/wf.need"   # CRLF from Python on Windows
+}
+
+# Runs of every required workflow on $sha from $branch: all completed, only success/skipped, at
+# least one success. Red or a full page → refuse; still running → wait up to DEADLINE (exit 3); no
+# successful run yet → wait up to CI_START from here, then refuse with the manual merge command.
+free_ci_proof() {
+    local start=$SECONDS name i red full none wait cmd
+    free_required_workflows
+    [ -s "$T/wf.need" ] || return 0   # nothing runs on push/pull_request: a project without CI
+    cmd="gh pr merge $n --merge --match-head-commit $sha"
+    while :; do
+        i=0; : > "$T/runs.idx"
+        while IFS= read -r name; do
+            i=$((i + 1))
+            # a gh error counts as no runs: fail-closed through the CI_START refusal;
+            # --workflow=<file>: a file name starting with "-" must not read as a flag
+            gh run list --commit "$sha" --workflow="$name" --branch "$branch" --json status,conclusion \
+                --limit "$RUN_LIMIT" < /dev/null > "$T/runs.$i" 2> /dev/null || : > "$T/runs.$i"
+            printf '%s\t%s\n' "$i" "$name" >> "$T/runs.idx"
+        done < "$T/wf.need"
+        "$PY" -I - "$T" "$RUN_LIMIT" > "$T/runs.out" 2> /dev/null <<'PY' || refuse "workflow runs on $sha not readable: unexpected response"
+import json, os, sys
+d, limit = sys.argv[1], int(sys.argv[2])
+red, full, none, wait = [], [], [], []
+for line in open(os.path.join(d, "runs.idx")).read().split("\n"):
+    if not line:
+        continue
+    i, name = line.split("\t", 1)
+    try:
+        runs = json.load(open(os.path.join(d, "runs." + i)))
+    except Exception:
+        runs = []
+    if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
+        runs = []
+    if len(runs) >= limit:
+        full.append(name)
+        continue
+    done = [str(r.get("conclusion") or "") for r in runs if r.get("status") == "completed"]
+    bad = sorted(set(c for c in done if c not in ("success", "skipped")))
+    if bad:
+        red.append("%s (%s)" % (name, ", ".join(c or "no conclusion" for c in bad)))
+    elif len(done) < len(runs):
+        wait.append(name)
+    elif "success" not in done:
+        none.append(name)
+for group in (red, full, none, wait):
+    print(", ".join(group))
+PY
+        { read -r red; read -r full; read -r none; read -r wait; } < <(tr -d '\r' < "$T/runs.out")
+        [ -z "$red" ] || refuse "workflow run(s) not green on $sha: $red"
+        [ -z "$full" ] || refuse "completeness not proven: $full has $RUN_LIMIT or more runs on $sha — check them, then merge by hand: $cmd"
+        if [ -n "$none" ] && [ $((SECONDS - start)) -ge "$CI_START" ]; then
+            refuse "no successful run of $none on $sha from $branch within ${CI_START}s (a paths filter, a disabled workflow?) — if that is expected, merge by hand: $cmd"
+        fi
+        [ -n "$none$wait" ] || return 0
+        if [ "$SECONDS" -ge "$DEADLINE" ]; then
+            printf '%s: workflow run(s) %s not finished on %s after %ss — nothing merged; run again with the same arguments\n' \
+                "$ME" "$wait${wait:+${none:+, }}$none" "$sha" "$SECONDS"
+            exit 3
+        fi
+        sleep "$POLL"
+    done
+}
+
+[ "$free_plan" = 0 ] || free_ci_proof
 
 # 3. Read the PR again (the head may have moved while waiting), then merge pinned to the commit.
 pr_at_sha

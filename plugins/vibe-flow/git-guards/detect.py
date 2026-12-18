@@ -27,15 +27,52 @@ deps = dict(pkg.get("dependencies") or {}, **(pkg.get("devDependencies") or {}))
 scripts = pkg.get("scripts") or {}
 
 # ── protected branch: ask the repository itself ─────────────────────────────
-protected = "main"
-try:
-    ref = subprocess.run(["git", "-C", root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-                         capture_output=True, encoding="utf-8", errors="surrogateescape",
-                         timeout=5, stdin=subprocess.DEVNULL).stdout.strip()
-    if ref.startswith("origin/"):
-        protected = ref.split("/", 1)[1]
-except Exception:
-    pass
+# origin/HEAD → origin/main → origin/master → local main → local master → the current
+# branch (a fresh `git init` sits on an unborn master) → main. A repository without a
+# remote used to get "main" even when its only branch was master, which left master
+# unprotected. Every name must fit the shape the config readers accept (conf.sh,
+# pre-push: [A-Za-z0-9._/-], no leading '-', no '..'): a name they would reject is not
+# written — pre-push would silently protect "main" instead.
+import re
+
+_PROTECTED_SHAPE = re.compile(r"[A-Za-z0-9._/-]+")
+
+
+def _git(*args):
+    try:
+        r = subprocess.run(["git", "-C", root] + list(args), capture_output=True, encoding="utf-8",
+                           errors="surrogateescape", timeout=5, stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout.strip()
+    except Exception:
+        return 1, ""
+
+
+def _has_ref(ref):
+    return _git("rev-parse", "--verify", "--quiet", ref)[0] == 0
+
+
+def _usable(name):
+    return bool(name) and _PROTECTED_SHAPE.fullmatch(name) is not None \
+        and not name.startswith("-") and ".." not in name
+
+
+def _protected_branch():
+    rc, ref = _git("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    candidates = [ref.split("/", 1)[1]] if rc == 0 and ref.startswith("origin/") else []
+    candidates += [b for b in ("main", "master") if _has_ref("refs/remotes/origin/" + b)]
+    candidates += [b for b in ("main", "master") if _has_ref("refs/heads/" + b)]
+    rc, head = _git("symbolic-ref", "--quiet", "--short", "HEAD")     # unborn branches too
+    if rc == 0 and head:
+        candidates.append(head)
+    for name in candidates:
+        if _usable(name):
+            return name
+        sys.stderr.write("! branch %r cannot be GG_PROTECTED (allowed: letters, digits, . _ / -; "
+                         "no leading '-', no '..') — skipped\n" % name)
+    return "main"
+
+
+protected = _protected_branch()
 
 # ── test runner ─────────────────────────────────────────────────────────────
 if "vitest" in deps:

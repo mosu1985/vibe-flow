@@ -55,6 +55,19 @@ jobs:
         working-directory: plugins/vibe-flow/git-guards
         run: bash files/scripts/test-git-guards.sh
 
+      # Students install from the plugin cache: a plain copy, not a git checkout. The suite
+      # above runs inside the checkout, so a step that needs git in the kit directory passes
+      # here and fails every real install. Install from a `git archive` export instead.
+      - name: install.sh from a non-git copy of the plugin (like the plugin cache)
+        run: |
+          P="$RUNNER_TEMP/plugin copy"; R="$RUNNER_TEMP/fresh repo"
+          mkdir -p "$P" "$R"
+          git archive HEAD plugins/vibe-flow | tar -x -C "$P"
+          git -C "$R" init -q && git -C "$R" symbolic-ref HEAD refs/heads/main
+          echo x > "$R/a.txt" && git -C "$R" add a.txt && git -C "$R" commit -qm init
+          GG_EMBEDDED=1 bash "$P/plugins/vibe-flow/git-guards/install.sh" "$R"
+          test -n "$(git -C "$R" config --get core.hooksPath)"
+
       - name: Node tests
         run: node --test tools/measure-plan-cost.test.mjs plugins/vibe-flow-vercel/scripts/wait-vercel-deploy.test.mjs
 
@@ -178,7 +191,7 @@ jobs:
     # Native Windows through Git for Windows (Git Bash) — supported from 1.3.0.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -226,6 +239,19 @@ jobs:
       - name: Guard unit cases (test_pretooluse_guard.py)
         working-directory: plugins/vibe-flow/git-guards
         run: python3 files/scripts/git-guards/test_pretooluse_guard.py
+
+      # Python from python.org installs python.exe only; a bare python3 then reaches the
+      # Microsoft Store alias (rc 49). The runner has a real python3, so the suite's shim
+      # would never run here: put a fake one first and start the guard-only suite.
+      - name: Suite start with a fake python3 (Store alias, rc 49)
+        working-directory: plugins/vibe-flow/git-guards
+        run: |
+          T=$(cygpath -u "$RUNNER_TEMP")/fakepy3
+          mkdir -p "$T"
+          printf '#!/bin/sh\necho Python\nexit 49\n' > "$T/python3"
+          chmod +x "$T/python3"
+          PATH="$T:$PATH" GG_SUITE_ONLY=guard bash files/scripts/test-git-guards.sh 2>&1 | tee "$RUNNER_TEMP/fakepy3.log"
+          grep -q 'python3 is not a real Python here' "$RUNNER_TEMP/fakepy3.log"
 
       - name: Main folder sync test (taskkill cuts a hanging native git fetch)
         run: bash tools/test-sync-main-folder.sh
