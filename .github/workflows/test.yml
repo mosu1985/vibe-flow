@@ -55,6 +55,19 @@ jobs:
         working-directory: plugins/vibe-flow/git-guards
         run: bash files/scripts/test-git-guards.sh
 
+      # Students install from the plugin cache: a plain copy, not a git checkout. The suite
+      # above runs inside the checkout, so a step that needs git in the kit directory passes
+      # here and fails every real install. Install from a `git archive` export instead.
+      - name: install.sh from a non-git copy of the plugin (like the plugin cache)
+        run: |
+          P="$RUNNER_TEMP/plugin copy"; R="$RUNNER_TEMP/fresh repo"
+          mkdir -p "$P" "$R"
+          git archive HEAD plugins/vibe-flow | tar -x -C "$P"
+          git -C "$R" init -q && git -C "$R" symbolic-ref HEAD refs/heads/main
+          echo x > "$R/a.txt" && git -C "$R" add a.txt && git -C "$R" commit -qm init
+          GG_EMBEDDED=1 bash "$P/plugins/vibe-flow/git-guards/install.sh" "$R"
+          test -n "$(git -C "$R" config --get core.hooksPath)"
+
       - name: Node tests
         run: node --test tools/measure-plan-cost.test.mjs plugins/vibe-flow-vercel/scripts/wait-vercel-deploy.test.mjs
 

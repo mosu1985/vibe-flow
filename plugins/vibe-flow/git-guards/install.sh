@@ -52,18 +52,30 @@ TOP=$(git -C "$TARGET" rev-parse --show-toplevel)
 head_ "Target: $TARGET"
 
 # ── Acceptance — FIRST, before anything in the project changes ──────────────
-# The suite runs only in temporary repositories and takes the kit from its own
-# directory (test-git-guards.sh header; CI runs it the same way). On native Windows it
-# takes up to ~45 minutes: a failure there used to come AFTER the hooks were switched
-# on and left a half-installed project whose guard got in the way of removing it.
-# Now a failed or interrupted acceptance leaves the project untouched.
+# The suite runs only in temporary repositories. On native Windows it takes up to ~45
+# minutes: a failure there used to come AFTER the hooks were switched on and left a
+# half-installed project whose guard got in the way of removing it. Now a failed or
+# interrupted acceptance leaves the project untouched.
+# It runs from a temporary copy laid out like a project (scripts/, githooks/,
+# .claude/hooks/) — the same scope as the old in-project run. NOT from the kit
+# directory: there the suite also runs the kit-repository sections, and the plugin
+# cache is not a git checkout (`git check-attr` there fails every install).
 ACC_LOG="/tmp/gg-accept.log"
 head_ "Acceptance (temporary repositories — nothing in the project changes yet)"
 say "full log: $ACC_LOG — native Windows: up to ~45 minutes; sections and failures below"
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/gg-accept.XXXXXX")
+mkdir -p "$STAGE/scripts/git-guards" "$STAGE/githooks" "$STAGE/.claude/hooks"
+for f in "$GG"/files/scripts/*; do [ -f "$f" ] && cp "$f" "$STAGE/scripts/"; done
+for f in "$GG"/files/scripts/git-guards/*; do [ -f "$f" ] && cp "$f" "$STAGE/scripts/git-guards/"; done
+for f in "$GG"/files/githooks/*; do [ -f "$f" ] && cp "$f" "$STAGE/githooks/"; done
+for f in "$GG"/files/claude/hooks/*; do [ -f "$f" ] && cp "$f" "$STAGE/.claude/hooks/"; done
+chmod +x "$STAGE"/scripts/* "$STAGE"/scripts/git-guards/*.sh "$STAGE"/scripts/git-guards/verify_staged.py \
+    "$STAGE"/githooks/* "$STAGE"/.claude/hooks/*.sh 2>/dev/null || :     # the same modes as step 1
 unset GG_SUITE_ONLY            # a caller's value must not shorten the acceptance
-bash "$GG/files/scripts/test-git-guards.sh" 2>&1 | tee "$ACC_LOG" \
+bash "$STAGE/scripts/test-git-guards.sh" 2>&1 | tee "$ACC_LOG" \
     | awk '/^== /{n++; printf "  [%d] %s\n", n, substr($0, 4); fflush()} /^  FAIL - /{print "  " $0; fflush()}'
 ACC_RC=${PIPESTATUS[0]}
+rm -rf "${STAGE:?}"
 if [ "$ACC_RC" = 0 ]; then
     tail -3 "$ACC_LOG" | sed 's/^/  /'
     say "✅ acceptance passed"
