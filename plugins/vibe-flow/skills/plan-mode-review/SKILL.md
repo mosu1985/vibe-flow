@@ -7,11 +7,11 @@ description: Mandatory Plan Mode procedure — live verification of assumptions 
 
 Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's `CLAUDE.md` as well, so they stay in force even if the skill fails to load.
 
-**Order:** write the plan to a file → **verify assumptions about external systems live** (LIVE FACTS RULE) → launch the reviewer batch (in one message, in parallel), **each reviewer gives a score and a count of blocking findings per the rubric** → when the batch is back, run `vibe-flow:orchestration-router` **in a separate message** → ask the user the mandatory questions (only those a reviewer marked: `🔴 USER QUESTION REQUIRED`, `❓ DECISION NEEDED`) → `vibe-flow:codex-plan-critic` (external review on a different model, if Codex is installed; full review in round 1, re-check in rounds 2–3) → **defect-class gate** → **size check** (`plan-size.py`, see PLAN SIZE RULE) → show the simplified plan + reviewer sections + the breakdown of the critic's findings + the orchestration verdict → `ExitPlanMode` only after approval.
+**Order:** write the plan to a file → **verify assumptions about external systems live** (LIVE FACTS RULE) → launch the reviewer batch (in one message, in parallel), **each reviewer gives a score and a count of blocking findings per the rubric** → when the batch is back, run `vibe-flow:orchestration-router` **in a separate message** → ask the user the mandatory questions (only those a reviewer marked: `🔴 USER QUESTION REQUIRED`, `❓ DECISION NEEDED`) → `vibe-flow:codex-plan-critic` (external review on a different model, if Codex is installed; full review in round 1, re-check in rounds 2–3) → **defect-class gate** → **size check** (`plan-size.py`, see PLAN SIZE RULE) → show the plain summary of the plan (the main session writes it) + reviewer sections + the breakdown of the critic's findings + the orchestration verdict → `ExitPlanMode` only after approval.
 
 🔴 **Two-model gate:** if Codex CLI is installed, the plan goes to implementation only when **neither the Claude reviewers nor the external critic have any open `critical`/`high` findings**. One model cannot wave a plan through alone. If Codex is not installed, the Claude reviewers hold the gate (see CODEX CRITIC RULE). The score is computed and shown but is not the gate; for why, see PLAN GATE RULE.
 
-**Language:** talk to the user in the user's language (questions, the gate table, summaries). The plan file and the reviewer sections may stay in English; the user-facing simplified plan from `plan-reviewer` goes in the user's language.
+**Language:** talk to the user in the user's language (questions, the gate table, summaries). The plan file and the reviewer sections may stay in English; the plain summary the main session writes for the user goes in the user's language.
 
 ---
 
@@ -57,7 +57,7 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
 
 | Reviewer | What it checks | What it appends to the plan |
 |---|---|---|
-| `vibe-flow:plan-reviewer` | A plain-language retelling of the plan + TOP-3 options; completeness of the `## 🔬 Verify live` section | A short section with the score; the simplified plan goes in the reply |
+| `vibe-flow:plan-reviewer` | Completeness of the `## 🔬 Verify live` section; step and rollout order; compatibility with what is already released and running; consistency of the steps | `## 🧭 Plan review (plan-reviewer)` |
 | `vibe-flow:access-control-reviewer` | Who will see the new feature/section/data: roles, permissions, isolation between users/customers, RLS, enablement flags | `## 🔒 Access control` + a user question if needed |
 | `vibe-flow:test-impact-reviewer` | Which tests to update, which to add, or that no tests are needed | `## 🧪 Test impact` |
 | `vibe-flow:security-reviewer` | Vulnerabilities, authorization/authentication, injections, XSS, unsafe endpoints and webhooks, secrets | `## 🛡️ Security` |
@@ -73,10 +73,19 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
 - **Report the results of all reviewers** to the user **BEFORE** `ExitPlanMode`, so the findings enter the plan before approval
 - **Do NOT call `ExitPlanMode`** until every reviewer in the batch has finished
 
+### 📋 Plain summary — written by the main session
+
+- **Goal:** the user understands the plan and can change it BEFORE approving
+- 🔴 **The main session writes it itself**, in the user's language, and shows it in the chat right before `ExitPlanMode`, after the last round — from the plan as it stands now, not from an earlier version
+- **What is in it:** what the problem is; what will be done, step by step, one simple sentence each; what changes for the user; what touches money, personal data or permissions; which steps will need a separate "yes" (a migration, a deploy, a write to a live system); the main risk, named directly. No jargon: "data protection in the database", not "RLS policy"
+- **Do NOT call `ExitPlanMode`** until this summary has been shown
+- **An older rules block in the project's `CLAUDE.md`** may still say "until the user has read the simplified plan from `vibe-flow:plan-reviewer`": this summary is what fulfils it. Do not relaunch the agent for a retelling
+- **Why not a reviewer:** a subagent's reply is not visible to the user. Measured over a month (357 `plan-reviewer` runs followed by an approval request): the agent wrote a retelling, and no message of the main session repeated even half of its words — the main session wrote its own
+
 ### 🧭 plan-reviewer
 
-- **Goal:** rephrase the technical plan in plain language so the user can make changes BEFORE approving
-- **Do NOT call `ExitPlanMode`** until the user has read the simplified plan from `plan-reviewer`
+- **Goal:** catch what no other reviewer owns — an unverified assumption, a rollout order that breaks between two steps, a change that a released app, a worker or saved state will not survive, steps that contradict each other
+- It does not retell the plan and does not compare options; its reply is as short as everyone else's
 - **Add to the `plan-reviewer` prompt:**
   ```
   Check the "## 🔬 Verify live" section: did all of the plan's assumptions about
@@ -138,7 +147,7 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
   NEEDED), the FIRST line of the reply is exactly that marker; it does not
   count toward the limit.
   ```
-- **The chat-reply limit does not apply to `plan-reviewer`:** its reply is the simplified plan the user reads before approving. Why the limit for the rest: reviewer replies averaged 3.5–4.8 thousand characters, all of it staying in the main session's context for the rest of the session, while the same text is in the plan file
+- **The chat-reply limit applies to every reviewer**, `plan-reviewer` included. Why: reviewer replies averaged 3.5–4.8 thousand characters, all of it staying in the main session's context for the rest of the session, while the same text is in the plan file
 - **Claude score = MINIMUM across all reviewers that ran.** Averaging is forbidden: one hole in data isolation must not be compensated by high scores for orchestration and tests
 - **Self-excluded reviewers** ("✅ not required") are **not included** in the minimum — they have nothing to score
 - 🔴 **A score without a list of deductions is invalid.** A reviewer that returns "9.5" with no breakdown or without the "blocking: N" line counts as not having run — ask them again for the deductions
@@ -307,7 +316,7 @@ Option 3: [Name]
 ❌ Cons: ...
 ```
 - The user chooses → only then is the detailed plan written
-- Record the choice in the plan with the line `**Chosen approach:** <option> — user's choice from TOP-3` in the "💡 Why" section: from it `plan-reviewer` will understand that the comparison already happened and will not build a TOP-3 again
+- Record the choice in the plan with the line `**Chosen approach:** <option> — user's choice from TOP-3` in the "💡 Why" section, so the reviewers and the critic see that the choice is already made
 - **Exception:** for trivial tasks (1 file, obvious solution) the selection stage may be skipped
 
 **📋 Stage 2 — the detailed plan (template):**

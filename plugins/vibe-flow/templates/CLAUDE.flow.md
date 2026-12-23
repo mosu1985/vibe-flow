@@ -70,7 +70,7 @@ Two levels only.
 **Right after the plan is written to a file, and BEFORE `ExitPlanMode`** — load the `/vibe-flow:plan-mode-review` skill and run it in full: live check of assumptions about external systems → the batch of reviewers in parallel → questions to the user → external critic (Codex, if installed) → gate.
 
 🔴 Prohibitions that always apply:
-- **DO NOT call `ExitPlanMode`** until the reviewers have finished and the user has read the simplified plan from `vibe-flow:plan-reviewer`
+- **DO NOT call `ExitPlanMode`** until the reviewers have finished and you have shown the user a plain summary of the plan in their language (you write it yourself: a subagent's reply is not visible to the user)
 - **Reviewer questions** (`🔴 USER QUESTION REQUIRED`, `❓ DECISION NEEDED`) — ask via `AskUserQuestion` BEFORE `ExitPlanMode` and do not decide for the user. A test recommendation without the marker is applied as is, without a question
 - **Verify assumptions about external systems live** (a query, a script) and write the fact into the plan, not "we'll check during implementation"
 - **Gate by defect class:** the plan goes to implementation when no `critical`/`high` findings remain open. A finding without a failure scenario is `medium`; so is a rare coincidence with recoverable harm, unless it is a dangerous class (another user's or customer's data or actions, a bypass of auth, signature or permissions incl. fail-open, secrets, money, irreversible data loss, a deploy or an external write without a "yes"). At most 3 rounds; the external critic re-checks in rounds 2–3. After round 3, findings all folded or rejected with a fact → go on without a question; ask the user only when a finding needs their decision
