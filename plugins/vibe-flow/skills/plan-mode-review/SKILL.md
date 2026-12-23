@@ -79,7 +79,8 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
 - 🔴 **The main session writes it itself**, in the user's language, and shows it in the chat right before `ExitPlanMode`, after the last round — from the plan as it stands now, not from an earlier version
 - **What is in it:** what the problem is; what will be done, step by step, one simple sentence each; what changes for the user; what touches money, personal data or permissions; which steps will need a separate "yes" (a migration, a deploy, a write to a live system); the main risk, named directly. No jargon: "data protection in the database", not "RLS policy"
 - **Do NOT call `ExitPlanMode`** until this summary has been shown
-- **Why not a reviewer:** a subagent's reply is not visible to the user. Measured over a month (24.11–23.12.2026, 357 `plan-reviewer` runs followed by an approval request): the agent wrote a retelling, and no message of the main session repeated even half of its words — the main session wrote its own
+- **An older rules block in the project's `CLAUDE.md`** may still say "until the user has read the simplified plan from `vibe-flow:plan-reviewer`": this summary is what fulfils it. Do not relaunch the agent for a retelling
+- **Why not a reviewer:** a subagent's reply is not visible to the user. Measured over a month (357 `plan-reviewer` runs followed by an approval request): the agent wrote a retelling, and no message of the main session repeated even half of its words — the main session wrote its own
 
 ### 🧭 plan-reviewer
 
