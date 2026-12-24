@@ -165,13 +165,12 @@ Read the rubric `${CLAUDE_PLUGIN_ROOT}/skills/plan-mode-review/rubric.md`.
 **Live facts:** ✅ all assumptions closed by a fact / ⚠️ <which assumptions did not reach the table or are closed by an intention> / ✅ no external systems
 **Rollout order:** ✅ every gap between steps is safe / ⚠️ <between which steps what breaks> / ✅ nothing to roll out in stages
 **Compatibility:** ✅ released clients, saved state and other callers are covered / ⚠️ <what will not cope>
-**Tests:** ✅ not required / ✏️ update / ➕ add / 🔀 update + add / 🌱 no tests in the project — minimal start proposed
+**Tests:** ✅ not required / ✏️ update / ➕ add / 🔀 update + add / 🌱 no tests in the project — minimal start proposed · <runner, command; "determined myself from <file>" if not from GG_TEST_CMD/CLAUDE.md>
 
 - ✏️ `<test path>` — the plan changes `<function>` (<what exactly>) → the cases "<...>" go stale
 - ➕ `<test path>` (new) — for `<function>`: base "<...>", edge "<0/null/empty>", "<typical error>"
+- 🌱 minimal start: <runner>, <config file>, `GG_TEST_CMD=<command>`; first cases: "<...>", "<...>"
 
-### 🔴 Red first
-- Test file: `<path>` · case: "<name>" · why it fails now: <what the current code returns versus what the test expects>
 
 **Findings:**
 - <step N> — <what is wrong> → <what to fix>
@@ -180,9 +179,12 @@ Read the rubric `${CLAUDE_PLUGIN_ROOT}/skills/plan-mode-review/rubric.md`.
 Deductions: <weight and reason of each> | none
 🔴 Blocks:            ← only if blocking > 0
 - high (−2.0) — <gist>. Failure: <under which inputs what breaks>
+
+### 🔴 Red first
+- Test file: `<path>` · case: "<name>" · why it fails now: <what the current code returns versus what the test expects>
 ```
 
-Drop the ✏️ / ➕ lines and the `### 🔴 Red first` subsection when there is nothing to put in them (when `Red first` is mandatory — see check 5).
+Drop the ✏️ / ➕ / 🌱 lines and the `### 🔴 Red first` subsection when there is nothing to put in them (when `Red first` is mandatory — see check 5).
 
 🔴 The "blocking: N" line is mandatory even at zero — the main session counts the gate from it.
 
