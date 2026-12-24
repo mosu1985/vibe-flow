@@ -1,6 +1,6 @@
 ---
 name: plan-mode-review
-description: Mandatory Plan Mode procedure — live verification of assumptions about external systems, a batch of plan reviewers (plan-reviewer, access-control-reviewer, test-impact-reviewer, security-reviewer, performance-reviewer, project domain reviewers; after the batch, in a separate message, orchestration-router), scores against a single rubric, an external critic on a different model (codex-plan-critic, if Codex CLI is installed), and a defect-class gate (open critical/high findings block the plan; the score is a metric), a plan size check so the approval window can show the plan, up to 3 rounds of auto-fixing, mandatory user questions and the plan format. Load IMMEDIATELY after the plan is written to a file and BEFORE calling ExitPlanMode.
+description: Mandatory Plan Mode procedure — live verification of assumptions about external systems, a batch of plan reviewers (plan-reviewer, access-control-reviewer, security-reviewer, performance-reviewer, project domain reviewers; after the batch, in a separate message, orchestration-router), scores against a single rubric, an external critic on a different model (codex-plan-critic, if Codex CLI is installed), and a defect-class gate (open critical/high findings block the plan; the score is a metric), a plan size check so the approval window can show the plan, up to 3 rounds of auto-fixing, mandatory user questions and the plan format. Load IMMEDIATELY after the plan is written to a file and BEFORE calling ExitPlanMode.
 ---
 
 # Plan Mode procedure
@@ -57,9 +57,8 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
 
 | Reviewer | What it checks | What it appends to the plan |
 |---|---|---|
-| `vibe-flow:plan-reviewer` | Completeness of the `## 🔬 Verify live` section; step and rollout order; compatibility with what is already released and running; consistency of the steps | `## 🧭 Plan review (plan-reviewer)` |
+| `vibe-flow:plan-reviewer` | Completeness of the `## 🔬 Verify live` section; step and rollout order; compatibility with what is already released and running; consistency of the steps; which tests to update or add | `## 🧭 Plan review (plan-reviewer)` |
 | `vibe-flow:access-control-reviewer` | Who will see the new feature/section/data: roles, permissions, isolation between users/customers, RLS, enablement flags | `## 🔒 Access control` + a user question if needed |
-| `vibe-flow:test-impact-reviewer` | Which tests to update, which to add, or that no tests are needed | `## 🧪 Test impact` |
 | `vibe-flow:security-reviewer` | Vulnerabilities, authorization/authentication, injections, XSS, unsafe endpoints and webhooks, secrets | `## 🛡️ Security` |
 | `vibe-flow:performance-reviewer` | Load: heavy queries, indexes, N+1, unfiltered subscriptions, background jobs with overlapping runs, caching, memory/CPU | `## ⚡ Performance` |
 | Project domain reviewers | See below | Their own sections |
@@ -84,7 +83,7 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
 
 ### 🧭 plan-reviewer
 
-- **Goal:** catch what no other reviewer owns — an unverified assumption, a rollout order that breaks between two steps, a change that a released app, a worker or saved state will not survive, steps that contradict each other
+- **Goal:** catch what no other reviewer owns — an unverified assumption, a rollout order that breaks between two steps, a change that a released app, a worker or saved state will not survive, steps that contradict each other — and name the tests to **update**, to **add**, or say that none are needed
 - It does not retell the plan and does not compare options; its reply is as short as everyone else's
 - **Add to the `plan-reviewer` prompt:**
   ```
@@ -94,6 +93,9 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
   table is a rubric deduction (−2.0 if access control or the data source depends
   on it, otherwise −1.0).
   ```
+- **Tests: it only recommends**, it does not write or change them. 🔴 **Red first:** for a bug fix in logic or a new pure function its section must contain `### 🔴 Red first` (test file, case, why it fails now); without it — `high`. The plan's `## 📌 Steps` then contains the step "test → red run → code". This is not checked automatically — it holds on this review and on the `test-runner` report
+- 🔴 **Apply the test recommendation, do not ask:** write it into the plan as the line `Tests: <what> — as recommended` and show it in the summary before `ExitPlanMode`. Ask via `AskUserQuestion` **only** if the reviewer's reply starts with the marker `❓ DECISION NEEDED` (the project has no test setup at all; the recommended test writes to a shared database; or the recommendation is to skip tests although covered logic changes) — then write the answer into the plan **before** `ExitPlanMode`. Why: over 52 such questions the user chose the recommended option 52 times
+- **Why there is no separate tests reviewer:** there was one. Measured over a month and 199 plans, it took 405 runs and found 4 real defects that were then fixed, on 1 plan; its useful part was the list of tests, and that list does not need its own agent
 
 ### 🔒 access-control-reviewer
 
@@ -103,14 +105,6 @@ Copy the prohibitions ("do NOT call `ExitPlanMode` until…") into the project's
 - **Do NOT decide for the user:** "enable for everyone" / "only for me" / "we'll sort it out later" without an explicit answer is forbidden
 - 🔴 **Rollout order:** if access to the feature is switched on by data (a flag or a setting in the DB), the data migration is applied **first**, the code deploy **after**. The reverse order opens a window in which the feature is visible to the wrong people or switched off for everyone
 - **Do NOT call `ExitPlanMode`** until `access-control-reviewer` has finished **and** (if it raised the marker) the user's answer is written into the plan
-
-### 🧪 test-impact-reviewer
-
-- **Goal:** at the plan stage (before code), determine the impact on tests — which to **update** (the plan changes the behavior of a covered function), which **new** ones to add (new pure logic / a regression test for a bug), or that tests are **not required**. If the project has no tests at all, say so honestly and propose a minimal start
-- The subagent **does NOT write or change tests itself** — it only recommends
-- 🔴 **Red first:** for a bug fix in logic or a new pure function the subagent must add `### 🔴 Red first` (test file, case, why it fails now); without it — `high`. The plan's `## 📌 Steps` then contains the step "test → red run → code". This is not checked automatically — it holds on this review and on the `test-runner` report
-- 🔴 **Apply the recommendation, do not ask:** write it into the plan as the line `Tests: <what> — as recommended` and show it in the summary before `ExitPlanMode`. Ask via `AskUserQuestion` **only** if the reviewer's reply starts with the marker `❓ DECISION NEEDED` (the project has no test setup at all; the recommended test writes to a shared database; or the recommendation is to skip tests although covered logic changes) — then write the answer into the plan. Why: over 52 such questions the user chose the recommended option 52 times
-- **Do NOT call `ExitPlanMode`** until `test-impact-reviewer` has finished (and, if it raised `❓ DECISION NEEDED`, the user has answered)
 
 ### 🚀 orchestration-router
 

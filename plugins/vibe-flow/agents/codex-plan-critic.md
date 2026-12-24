@@ -184,7 +184,7 @@ CODEX=$(command -v codex || for d in ~/.local/bin ~/.codex/packages/standalone/c
 
 ## 1️⃣ Step 1 — assemble the package
 
-- Read the whole plan file. It already contains the reviewers' sections (`## 🧭 Plan review`, `## 🔒 Access control`, `## 🧪 Test impact`, `## 🚀 Implementation orchestration`, etc.) with their scores — pass them **together with the plan**, do not cut them out. Without them Codex will deduct points for what has already been handled.
+- Read the whole plan file. It already contains the reviewers' sections (`## 🧭 Plan review`, `## 🔒 Access control`, `## 🚀 Implementation orchestration`, etc.) with their scores — pass them **together with the plan**, do not cut them out. Without them Codex will deduct points for what has already been handled.
 - The rubric: `${CLAUDE_PLUGIN_ROOT}/skills/plan-mode-review/rubric.md`.
 
 The package is one stream, assembled right in the step 2 command and piped into Codex — nothing goes to disk: the header (quoted heredoc) + the rubric (`cat`) + the plan (`cat`) + the previous-round block (quoted heredoc, rounds 2–3). The header:
