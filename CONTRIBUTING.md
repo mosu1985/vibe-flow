@@ -29,7 +29,7 @@ tools/git-guards-known-blobs.txt    git-guards file versions from before it move
    Agents talk to the user in the user's language, and a confirmation
    ("yes", "push", "deploy") counts in any language. Section headings that
    other agents look for (`## 🧩 Project`, `## 🔬 Verify live`,
-   `## 🧪 Test impact`…) are a contract: rename them only in every file at once.
+   `### 🔴 Red first`…) are a contract: rename them only in every file at once.
 2. **No specifics of any particular project.** Forbidden: names of projects,
    clients and their integrations; names of the author's machines and
    personal tools; cloud project ids, team names, tokens; paths and functions

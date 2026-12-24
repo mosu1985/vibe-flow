@@ -129,7 +129,7 @@ One run rolls out exactly the commit `list` showed — never the working tree an
 
 ## Contents
 
-**Core `vibe-flow`**: agents plan-reviewer, security-reviewer, performance-reviewer, access-control-reviewer, test-impact-reviewer, codex-plan-critic, orchestration-router, team-planner, orchestrator, release-gate, senior-backend-engineer, test-runner, dev-server-restart, commit-and-ask, push-to-production, browser-operator, discovery-interview. Skills: `init`, `plan-mode-review`, `architecture-map`, `smoke-ui`.
+**Core `vibe-flow`**: agents plan-reviewer, security-reviewer, performance-reviewer, access-control-reviewer, codex-plan-critic, orchestration-router, team-planner, orchestrator, release-gate, senior-backend-engineer, test-runner, dev-server-restart, commit-and-ask, push-to-production, browser-operator, discovery-interview. Skills: `init`, `plan-mode-review`, `architecture-map`, `smoke-ui`.
 
 **`vibe-flow-vercel`**: vercel-deploy-monitor, vercel-logs-reader and log skills.
 **`vibe-flow-supabase`**: supabase-admin and a safe migrations skill.
