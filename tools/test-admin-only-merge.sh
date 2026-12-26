@@ -12,20 +12,24 @@ ok()  { total=$((total + 1)); printf '  ok   %s\n' "$1"; }
 bad() { total=$((total + 1)); fails=$((fails + 1)); printf '  FAIL %s\n' "$1"; }
 SHA=0123456789abcdef0123456789abcdef01234567
 TAB="$(printf '\t')"
+unset DEPLOY_MERGE_REQUEST        # set only by the cases that test it
 
 # The fake gh: answers from files in $FAKE (<name>.out on stdout, <name>.err on stderr,
-# <name>.rc as the exit code, 0 by default) and logs every call.
+# <name>.rc as the exit code, 0 by default) and logs every call. <name>.then is a script run
+# with the answer: what happens on the machine while the caller waits.
 mkdir -p "$TMP/bin" "$TMP/work"
 cat > "$TMP/bin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE/log"
 reply() {
+    [ -f "$FAKE/$1.then" ] && . "$FAKE/$1.then"
     [ -f "$FAKE/$1.err" ] && cat "$FAKE/$1.err" >&2
     [ -f "$FAKE/$1.out" ] && cat "$FAKE/$1.out"
     exit "$(cat "$FAKE/$1.rc" 2>/dev/null || echo 0)"
 }
 case "$*" in
     "api repos/{owner}/{repo}/rulesets "*)              reply rulesets ;;
+    "pr view "*" --json headRefName --jq .headRefName") reply head-ref ;;
     "pr view "*)                                        reply view ;;
     "api repos/{owner}/{repo}/rules/branches/"*)        reply rules ;;
     "api repos/{owner}/{repo}/branches/"*"/protection") reply protection ;;
@@ -245,6 +249,63 @@ run 5
 scenario
 run
 [ "$rc" = 2 ] && ! merged && ok "no PR number → usage, exit 2" || bad "usage: rc=$rc $out"
+
+echo "== DEPLOY_MERGE_REQUEST: the permission is confirmed right before the merge"
+grep -qx '# supports: DEPLOY_MERGE_REQUEST' "$SCRIPT" \
+    && ok "the script declares '# supports: DEPLOY_MERGE_REQUEST'" || bad "no '# supports:' line"
+# A deploy-checker on PATH must never be called: the scripts take only the one in $HOME.
+printf '#!/usr/bin/env bash\necho "deploy-checker from PATH" >> "$FAKE/log"\n' > "$TMP/bin/deploy-checker"
+chmod +x "$TMP/bin/deploy-checker"
+# The scenario plus a deploy-checker in a temporary HOME: logs its arguments one by one, prints
+# confirm.out, exits with confirm.rc. The PR's branch is wt/x.
+checker_scenario() {
+    scenario; set_reply head-ref 'wt/x'
+    CHECKER="$FAKE/home/.config/vibe-flow/deploy-checker"; mkdir -p "$(dirname "$CHECKER")"
+    printf '#!/usr/bin/env bash\nprintf "deploy-checker" >> "$FAKE/log"; printf " [%%s]" "$@" >> "$FAKE/log"; echo >> "$FAKE/log"\n[ -f "$FAKE/confirm.out" ] && cat "$FAKE/confirm.out"\nexit "$(cat "$FAKE/confirm.rc" 2>/dev/null || echo 0)"\n' > "$CHECKER"
+    chmod +x "$CHECKER"
+}
+# The required checks are pending at the first look; the script $1 runs during --watch.
+while_checks_run() {
+    set_reply checks-required "ci${TAB}pending${TAB}0${TAB}https://example.invalid/1${TAB}" 8
+    printf '%s\n' "$1" > "$FAKE/checks-required-watch.then"
+}
+request_run() { DEPLOY_MERGE_REQUEST="${REQUEST-41}" HOME="$FAKE/home" run 5 "$SHA"; }
+path_unused() { ! grep -q 'from PATH' "$FAKE/log"; }
+CONFIRM="deploy-checker [confirm] [41] [--branch] [wt/x] [--sha] [$SHA]"
+
+checker_scenario; request_run
+[ "$rc" = 0 ] && [ "$(grep -c '^deploy-checker' "$FAKE/log")" = 1 ] && path_unused \
+    && [ "$(grep -B1 '^pr merge' "$FAKE/log")" = "$(printf '%s\npr merge 5 --merge --admin --match-head-commit %s' "$CONFIRM" "$SHA")" ] \
+    && ok "confirmed → merged; confirm <N> --branch <PR branch> --sha <head> is the call right before gh pr merge" \
+    || bad "request confirmed: rc=$rc $out $(cat "$FAKE/log")"
+checker_scenario; HOME="$FAKE/home" run 5 "$SHA"; without="$(cat "$FAKE/log")"
+[ "$rc" = 0 ] && merged && ! grep -q 'deploy-checker\|headRefName' "$FAKE/log" \
+    && ok "no DEPLOY_MERGE_REQUEST, deploy-checker present → merged as before, no extra gh call" || bad "no request: rc=$rc $out"
+checker_scenario; REQUEST='' request_run
+[ "$rc" = 0 ] && merged && [ "$(cat "$FAKE/log")" = "$without" ] \
+    && ok "empty DEPLOY_MERGE_REQUEST → the same calls" || bad "empty request: rc=$rc $out"
+checker_scenario
+while_checks_run 'echo 1 > "$FAKE/confirm.rc"; echo "DEPLOY_CHECKER 41 refused the owner said no" > "$FAKE/confirm.out"'
+request_run; refused "the permission is revoked while the checks run → refused with the reason, no gh pr merge" "the owner said no"
+path_unused && ok "… and the deploy-checker on PATH is not called" || bad "PATH deploy-checker called"
+checker_scenario; while_checks_run 'rm -f "$HOME/.config/vibe-flow/deploy-checker"'
+request_run; refused "deploy-checker switched off (removed) while the checks run → refused, no gh pr merge" "deploy-checker"
+path_unused && ok "… and the deploy-checker on PATH is not called instead" || bad "PATH deploy-checker called"
+if : > "$TMP/noexec" && [ ! -x "$TMP/noexec" ]; then     # Git Bash has no exec bit
+    checker_scenario; chmod -x "$CHECKER"
+    request_run; refused "deploy-checker not executable → refused" "deploy-checker"
+fi
+checker_scenario; echo 3 > "$FAKE/confirm.rc"
+request_run; refused "confirm exits 3 → refused with exit 1, not 'not applicable'" "not confirmed"
+checker_scenario; set_reply head-ref '' 1 'gh: Server Error (HTTP 500)'
+request_run; refused "the PR's branch not readable → refused" "branch of PR #5 not read"
+checker_scenario; set_reply head-ref ''
+request_run; refused "the PR's branch is empty → refused" "branch of PR #5 not read"
+checker_scenario; REQUEST='x' request_run
+refused "a malformed request number → refused" "DEPLOY_MERGE_REQUEST"
+checker_scenario; set_reply head-ref "wt/x$(printf '\r')"; request_run
+[ "$rc" = 0 ] && grep -qxF "$CONFIRM" "$FAKE/log" \
+    && ok "CRLF from gh → the branch goes to confirm without \\r" || bad "head-ref crlf: rc=$rc $out"
 
 echo
 if [ "$fails" = 0 ]; then echo "admin-only-merge: all $total checks passed"; else echo "admin-only-merge: $fails of $total checks FAILED"; exit 1; fi

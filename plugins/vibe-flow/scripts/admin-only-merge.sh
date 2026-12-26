@@ -28,12 +28,32 @@
 #
 # Exit codes: 0 merged · 3 not applicable (no main-admin-only ruleset: the caller reports the
 # original refusal) · 1 refused or failed (one line saying why) · 2 usage.
+#
+# DEPLOY_MERGE_REQUEST=<N> (optional): this merge goes under permission <N> of a deploy checker, not
+# under a quoted "yes". The permission can be withdrawn while the checks run, so right before
+# `gh pr merge` the script asks
+#   "$HOME/.config/vibe-flow/deploy-checker" confirm <N> --branch <PR branch> --sha <head>
+# Any non-zero code, or no such executable file → refused, exit 1, nothing merged. Only that path
+# is used, never PATH. Unset or empty: nothing is asked. The next line tells callers this version
+# can do it:
+# supports: DEPLOY_MERGE_REQUEST
 set -u
 ME="admin-only-merge"
 
 usage() { printf 'usage: %s <PR number> [<expected head sha>]\n' "$ME" >&2; exit 2; }
 refuse() { printf '%s: not merged — %s\n' "$ME" "$*" >&2; exit 1; }
 oneline() { tr -s '\r\n\t' '   ' | sed 's/^ *//; s/ *$//'; }
+# The last look at the permission before a merge (DEPLOY_MERGE_REQUEST above); refuses unless the
+# checker says yes. deploy-merge.sh carries the same function: each script runs on its own.
+confirm_request() { # $1 branch, $2 sha that are about to be merged
+    local request="${DEPLOY_MERGE_REQUEST:-}" checker="${HOME:-}/.config/vibe-flow/deploy-checker" said code
+    [ -n "$request" ] || return 0
+    case "$request" in *[!0-9]*) refuse "DEPLOY_MERGE_REQUEST is not a request number" ;; esac
+    [ -n "${HOME:-}" ] && [ -f "$checker" ] && [ -x "$checker" ] \
+        || refuse "request $request not confirmed: no executable $checker"
+    said=$("$checker" confirm "$request" --branch "$1" --sha "$2" < /dev/null 2>&1); code=$?
+    [ "$code" = 0 ] || refuse "request $request not confirmed (exit $code): $(printf '%s' "$said" | oneline)"
+}
 
 [ $# -ge 1 ] && [ $# -le 2 ] || usage
 n="$1"; want="${2:-}"
@@ -291,7 +311,15 @@ gh api 'repos/{owner}/{repo}/branches?protected=true&per_page=100' --paginate --
     > "$T/protected" 2> "$T/err" < /dev/null || refuse "protected branches not read: $(oneline < "$T/err")"
 judge "" "protected branches" others "$T/protected" "$base"
 
-# 10. Merge, pinned to the head whose checks were seen.
+# 10. The permission, if the merge goes under one: for the PR's own branch and the head merged below.
+if [ -n "${DEPLOY_MERGE_REQUEST:-}" ]; then
+    branch=$(gh pr view "$n" --json headRefName --jq .headRefName 2> "$T/err" < /dev/null) || branch=""
+    branch=${branch//$'\r'/}
+    [ -n "$branch" ] || refuse "branch of PR #$n not read: $(oneline < "$T/err")"
+    confirm_request "$branch" "$head"
+fi
+
+# 11. Merge, pinned to the head whose checks were seen.
 out=$(gh pr merge "$n" --merge --admin --match-head-commit "$head" 2>&1) \
     || refuse "gh pr merge --admin refused: $(printf '%s' "$out" | oneline)"
 printf 'merged with --admin (main-admin-only) — PR #%s, head %s\n' "$n" "$head"

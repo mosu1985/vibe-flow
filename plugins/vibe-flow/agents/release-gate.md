@@ -116,4 +116,4 @@ HEAD <sha> · base <sha> · files: N · written by: <models/agents>
 📌 Summary: <1-2 sentences>. Verdict recorded: yes / no / text only (no scripts/release-gate.sh)
 ```
 
-Pushing after ✅ is **not your step**: the main session asks the user, and only the user's explicit "yes" (in any language) sends the code.
+Pushing after ✅ is **not your step**: the main session asks the user, and only the user's explicit "yes" (in any language) sends the code. With the optional deploy checker installed (`$HOME/.config/vibe-flow/deploy-checker` exists) the main session loads `/vibe-flow:deploy-request` instead of asking.

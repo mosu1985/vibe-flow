@@ -9,6 +9,7 @@ Apply a SQL migration to the Supabase database. This changes live data/schema �
 ## 🔴 Rules
 
 - **Applying DDL — only after the user's confirmation.** Show what will be run (the file + a short summary) and wait for a "yes". Consent is needed for the fact of applying; **get DB access** yourself, do not ask the user about it
+- 🤖 **Second basis — the optional deploy checker.** First check: `test -x "$HOME/.config/vibe-flow/deploy-checker"`. No such file → only the user's "yes", as above. The file is there → instead of asking, request the permission with the `vibe-flow:deploy-request` skill; it counts only as the request number the checker permitted (for an agent — the line `Checker permission: <number>` in its prompt). No number, an error or an unclear answer → the user's "yes"
 - **A trial run with a rollback first**, then the real application
 - Secrets — only from the environment (`node --env-file=.env.local`), no tokens in argv, `curl`, `-e` code or output
 - Do not trust the wording "dry-run" in someone else's runner: check that it really executes nothing, or do the trial run yourself (below)
@@ -31,12 +32,18 @@ Copy the migration into a temporary file (outside the repository or `_tmp-*`), r
 
 Delete the temporary file.
 
-### 3. Applying (after the user's "yes")
+### 3. Applying (after the user's "yes" or with a checker permission)
 
-In order of preference:
+**With a checker permission** — only this command, none of the ways below:
+```bash
+cd "<worktree>" && "$HOME/.config/vibe-flow/deploy-checker" run <number>
+```
+It runs exactly the script and the migration file that were submitted, so both exist before the request: a script file that takes the path of the migration as an argument and reads the token from `process.env` (the env file is the request's `--env-file` parameter, not part of the command). A line `DEPLOY_CHECKER <number> not_run <reason>` → nothing was applied, stop. The trial run (step 2) goes before the request and into its evidence; step 4 is done as always.
+
+**With the user's "yes"**, in order of preference:
 1. The project's standard runner (it takes the token from `.env.local` itself).
 2. The Management API: `POST https://api.supabase.com/v1/projects/<ref>/database/query` with the token from `process.env` inside a temporary script; `ref` from the project URL.
-3. The Supabase CLI (`supabase db push`) — the password only via the `SUPABASE_DB_PASSWORD` environment, not in `--db-url`.
+3. The Supabase CLI (`supabase db push`) — the password only via the `SUPABASE_DB_PASSWORD` environment, not in `--db-url`. Only on the user's "yes": the checker does not permit it, the command hides what it will apply.
 
 Does not work and do not try: a DB password found in old notes (usually long expired), and putting a token on the command line.
 No token/access — "unavailable: <what is needed> — <how to get it>", not a silent refusal.

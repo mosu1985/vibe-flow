@@ -33,6 +33,15 @@
 # DEPLOY_MERGE_POLL (15).
 # Not awaited when nothing is required: CI that runs only on `push` (no pull_request trigger) and has
 # reported nothing yet. Required contexts are always awaited (step 2).
+#
+# DEPLOY_MERGE_REQUEST=<N> (optional): this merge goes under permission <N> of a deploy checker, not
+# under a quoted "yes". The checks above may take minutes, and the permission can be withdrawn
+# meanwhile, so right before `gh pr merge` the script asks
+#   "$HOME/.config/vibe-flow/deploy-checker" confirm <N> --branch <branch> --sha <sha>
+# Any non-zero code, or no such executable file → refused, exit 1, nothing merged. Only that path
+# is used, never PATH. admin-only-merge.sh inherits the variable and asks again before its own
+# merge. Unset or empty: nothing is asked. The next line tells callers this version can do it:
+# supports: DEPLOY_MERGE_REQUEST
 set -u
 ME="$(basename "$0")"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -45,6 +54,17 @@ for v in "$DEADLINE" "$CI_START" "$HEAD_WAIT" "$POLL"; do case "$v" in ''|*[!0-9
 usage() { printf 'usage: %s <branch> <approved full sha> [<production branch>]\n' "$ME" >&2; exit 2; }
 refuse() { printf '%s: refused — %s\n' "$ME" "$1"; exit 1; }
 oneline() { tr '\n' ' ' | sed 's/  */ /g; s/ $//' | cut -c1-300; }
+# The last look at the permission before a merge (DEPLOY_MERGE_REQUEST above); refuses unless the
+# checker says yes. admin-only-merge.sh carries the same function: each script runs on its own.
+confirm_request() { # $1 branch, $2 sha that are about to be merged
+    local request="${DEPLOY_MERGE_REQUEST:-}" checker="${HOME:-}/.config/vibe-flow/deploy-checker" said code
+    [ -n "$request" ] || return 0
+    case "$request" in *[!0-9]*) refuse "DEPLOY_MERGE_REQUEST is not a request number" ;; esac
+    [ -n "${HOME:-}" ] && [ -f "$checker" ] && [ -x "$checker" ] \
+        || refuse "request $request not confirmed: no executable $checker"
+    said=$("$checker" confirm "$request" --branch "$1" --sha "$2" < /dev/null 2>&1); code=$?
+    [ "$code" = 0 ] || refuse "request $request not confirmed (exit $code): $(printf '%s' "$said" | oneline)"
+}
 
 [ $# -ge 2 ] && [ $# -le 3 ] || usage
 branch="$1"; sha="$2"; base="${3:-}"
@@ -348,9 +368,11 @@ PY
 
 [ "$free_plan" = 0 ] || free_ci_proof
 
-# 3. Read the PR again (the head may have moved while waiting), then merge pinned to the commit.
+# 3. Read the PR again (the head may have moved while waiting) and the permission, if the merge
+# goes under one, then merge pinned to the commit.
 pr_at_sha
 [ -n "$n" ] || refuse "the PR of $branch is no longer open"
+confirm_request "$branch" "$sha"
 if gh pr merge "$n" --merge --match-head-commit "$sha" > "$T/m.out" 2> "$T/m.err"; then
     how=""
 elif grep -q 'base branch policy prohibits the merge' "$T/m.err"; then

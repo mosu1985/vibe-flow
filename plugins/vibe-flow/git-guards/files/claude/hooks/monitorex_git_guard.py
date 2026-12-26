@@ -1220,6 +1220,7 @@ def is_linked_worktree(where: str) -> bool | None:
 # the check lives here: each hook of the installed set must exist, be executable
 # and match origin/<protected>'s githooks/<name> byte for byte; core.hooksPath must
 # point at that set. A hook not on origin yet (bootstrap) is skipped.
+# `deploy-checker run <N> push` is a push too (is_checker_push): it starts git itself.
 HOOK_SET = ("pre-commit", "pre-push", "plan-gate.sh", "prepare-commit-msg")
 BLOB_FOUND, BLOB_ABSENT, BLOB_ERROR = 0, 1, 2
 
@@ -1292,16 +1293,34 @@ def hooks_problems(where: str) -> tuple[list[str], str]:
     return probs, ref[len("refs/remotes/"):]
 
 
+def is_checker_push(seg: str) -> bool:
+    """`deploy-checker run <N> push`: the deploy checker runs `git push` itself, in the
+    current directory, so the guard never sees a git command. Its other subcommands
+    (`run <N>`, `run <N> merge`, `check`, `wait`…) push nothing."""
+    words = command_words(seg)
+    if not words or gp.cmd_name(words[0]) != "deploy-checker":
+        return False
+    pos = [w for w in words[1:] if not w.startswith("-")]
+    return pos[:1] == ["run"] and pos[2:3] == ["push"]
+
+
 def is_push(seg: str) -> bool:
     parts = git_parts(seg)
-    return bool(parts) and parts[1] == "push"
+    return (bool(parts) and parts[1] == "push") or is_checker_push(seg)
+
+
+def push_c_dirs(seg: str) -> list[str]:
+    """The `-C` values of a `git push`; deploy-checker has no such flag."""
+    if is_checker_push(seg):
+        return []
+    words = safe_split(strip_env_prefix(seg))[1:]
+    return [words[i + 1] for i, w in enumerate(words[:-1]) if w == "-C"]
 
 
 for d in detail:
     if not is_push(d["segment"]):
         continue
-    words = safe_split(strip_env_prefix(d["segment"]))[1:]
-    c_dirs = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "-C"]
+    c_dirs = push_c_dirs(d["segment"])
     for where in target_dirs(d.get("cwd_candidates"), c_dirs):
         where = where or native(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
         try:

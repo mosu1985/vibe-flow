@@ -13,10 +13,12 @@ bad() { total=$((total + 1)); fails=$((fails + 1)); printf '  FAIL %s\n' "$1"; }
 SHA=0123456789abcdef0123456789abcdef01234567
 OTHER=fedcba9876543210fedcba9876543210fedcba98
 TAB="$(printf '\t')"
+unset DEPLOY_MERGE_REQUEST        # set only by the cases that test it
 
 # The fake gh: answers from files in $FAKE (<name>.out on stdout, <name>.err on stderr,
 # <name>.rc as the exit code, 0 by default) and logs every call. A sequence <name>.1.*,
-# <name>.2.*, … is answered in order, the last one repeating.
+# <name>.2.*, … is answered in order, the last one repeating. <name>.then is a script run
+# with the answer: what happens on the machine while the caller waits.
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/gh" <<'SH'
 #!/usr/bin/env bash
@@ -29,6 +31,7 @@ reply() {
         while [ "$k" -gt 1 ] && [ ! -f "$FAKE/$1.$k.out" ]; do k=$((k - 1)); done
         n="$1.$k"
     fi
+    [ -f "$FAKE/$n.then" ] && . "$FAKE/$n.then"
     [ -f "$FAKE/$n.err" ] && cat "$FAKE/$n.err" >&2
     [ -f "$FAKE/$n.out" ] && cat "$FAKE/$n.out"
     exit "$(cat "$FAKE/$n.rc" 2>/dev/null || echo 0)"
@@ -60,6 +63,7 @@ cp "$SCRIPT" "$TMP/scripts/deploy-merge.sh" 2>/dev/null
 cat > "$TMP/scripts/admin-only-merge.sh" <<'SH'
 #!/usr/bin/env bash
 printf 'admin-only-merge %s\n' "$*" >> "$FAKE/log"
+[ -z "${DEPLOY_MERGE_REQUEST:-}" ] || printf 'admin request %s\n' "$DEPLOY_MERGE_REQUEST" >> "$FAKE/log"
 [ -f "$FAKE/admin.out" ] && cat "$FAKE/admin.out"
 exit "$(cat "$FAKE/admin.rc" 2>/dev/null || echo 0)"
 SH
@@ -391,6 +395,63 @@ wf test.yml 'on: push\n'; free_commit; runs test.yml "$GREEN"
 out="$(cd "$FAKE/work" && FAKE="$FAKE" PATH="$TMP/crlf:$TMP/bin:$PATH" DEPLOY_MERGE_POLL=0 DEPLOY_MERGE_CI_START=2 DEPLOY_MERGE_DEADLINE=3 DEPLOY_MERGE_HEAD_WAIT=1 bash "$TMP/scripts/deploy-merge.sh" wt/x "$FREE_SHA" main 2>&1)"; rc=$?
 free_merged && grep -q -- '--workflow=test.yml --branch' "$FAKE/log" \
     && ok "Free: CRLF from Python → workflow names still match, merged" || bad "free crlf: rc=$rc $out"
+
+echo "== DEPLOY_MERGE_REQUEST: the permission is confirmed right before the merge"
+grep -qx '# supports: DEPLOY_MERGE_REQUEST' "$SCRIPT" \
+    && ok "the script declares '# supports: DEPLOY_MERGE_REQUEST'" || bad "no '# supports:' line"
+# A deploy-checker on PATH must never be called: the scripts take only the one in $HOME.
+printf '#!/usr/bin/env bash\necho "deploy-checker from PATH" >> "$FAKE/log"\n' > "$TMP/bin/deploy-checker"
+chmod +x "$TMP/bin/deploy-checker"
+# The scenario plus a deploy-checker in a temporary HOME: logs its arguments one by one, prints
+# confirm.out, exits with confirm.rc.
+checker_scenario() {
+    scenario; CHECKER="$FAKE/home/.config/vibe-flow/deploy-checker"; mkdir -p "$(dirname "$CHECKER")"
+    printf '#!/usr/bin/env bash\nprintf "deploy-checker" >> "$FAKE/log"; printf " [%%s]" "$@" >> "$FAKE/log"; echo >> "$FAKE/log"\n[ -f "$FAKE/confirm.out" ] && cat "$FAKE/confirm.out"\nexit "$(cat "$FAKE/confirm.rc" 2>/dev/null || echo 0)"\n' > "$CHECKER"
+    chmod +x "$CHECKER"
+}
+# The required checks are pending at the first look; the script $1 runs while they are.
+while_checks_run() {
+    printf '%s\n' "ci${TAB}pending${TAB}0${TAB}u${TAB}" > "$FAKE/checks-required.1.out"; echo 8 > "$FAKE/checks-required.1.rc"
+    printf '%s\n' "$1" > "$FAKE/checks-required.1.then"
+    printf '%s\n' "ci${TAB}pass${TAB}1m${TAB}u${TAB}" > "$FAKE/checks-required.2.out"
+}
+request_run() { DEPLOY_MERGE_REQUEST="${REQUEST-41}" HOME="$FAKE/home" run wt/x "$SHA" main; }
+path_unused() { ! grep -q 'from PATH' "$FAKE/log"; }
+CONFIRM="deploy-checker [confirm] [41] [--branch] [wt/x] [--sha] [$SHA]"
+
+checker_scenario; request_run
+[ "$rc" = 0 ] && [ "$(grep -c '^deploy-checker' "$FAKE/log")" = 1 ] && path_unused \
+    && [ "$(grep -B1 '^pr merge' "$FAKE/log")" = "$(printf '%s\npr merge 7 --merge --match-head-commit %s' "$CONFIRM" "$SHA")" ] \
+    && ok "confirmed → merged; confirm <N> --branch <branch> --sha <sha> is the call right before gh pr merge" \
+    || bad "request confirmed: rc=$rc $out $(cat "$FAKE/log")"
+checker_scenario; REQUEST='' request_run
+[ "$rc" = 0 ] && merged && ! grep -q 'deploy-checker' "$FAKE/log" \
+    && ok "empty DEPLOY_MERGE_REQUEST → merged as before, deploy-checker not called" || bad "empty request: rc=$rc $out"
+checker_scenario; HOME="$FAKE/home" run wt/x "$SHA" main
+[ "$rc" = 0 ] && merged && ! grep -q 'deploy-checker' "$FAKE/log" \
+    && ok "no DEPLOY_MERGE_REQUEST, deploy-checker present → merged as before, not called" || bad "no request: rc=$rc $out"
+checker_scenario
+while_checks_run 'echo 1 > "$FAKE/confirm.rc"; echo "DEPLOY_CHECKER 41 refused the owner said no" > "$FAKE/confirm.out"'
+request_run
+refused "the permission is revoked while the checks run → refused with the reason, no gh pr merge" "the owner said no"
+path_unused && ok "… and the deploy-checker on PATH is not called" || bad "PATH deploy-checker called"
+checker_scenario; while_checks_run 'rm -f "$HOME/.config/vibe-flow/deploy-checker"'; request_run
+refused "deploy-checker switched off (removed) while the checks run → refused, no gh pr merge" "deploy-checker"
+path_unused && ok "… and the deploy-checker on PATH is not called instead" || bad "PATH deploy-checker called"
+if [ -x "$TMP/bin/gh" ] && : > "$TMP/noexec" && [ ! -x "$TMP/noexec" ]; then   # Git Bash has no exec bit
+    checker_scenario; chmod -x "$CHECKER"; request_run
+    refused "deploy-checker not executable → refused" "deploy-checker"
+fi
+checker_scenario; echo 3 > "$FAKE/confirm.rc"; request_run
+refused "confirm exits 3 → refused with exit 1, not 'checks still running'" "not confirmed"
+checker_scenario; REQUEST='41 --help' request_run
+refused "a malformed request number → refused" "DEPLOY_MERGE_REQUEST"
+! grep -q 'deploy-checker' "$FAKE/log" && ok "… without calling deploy-checker" || bad "malformed request reached deploy-checker"
+checker_scenario; DEPLOY_MERGE_REQUEST=41 HOME='' run wt/x "$SHA" main
+refused "HOME empty → refused" "deploy-checker"
+checker_scenario; set_reply merge '' 1 'GraphQL: base branch policy prohibits the merge'; request_run
+[ "$rc" = 0 ] && grep -qx "admin-only-merge 7 $SHA" "$FAKE/log" && grep -qx 'admin request 41' "$FAKE/log" \
+    && ok "policy refusal → admin-only-merge.sh gets DEPLOY_MERGE_REQUEST through the environment" || bad "request to admin: rc=$rc $out"
 
 echo
 echo "deploy-merge: $((total - fails)) of $total passed"
