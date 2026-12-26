@@ -24,7 +24,7 @@ test -x "$HOME/.config/vibe-flow/deploy-checker" && echo installed || echo absen
 
 ## 🔴 What counts as permission
 
-Exit code **0** from `check` or `wait` for this request number, and nothing else. An error, an unknown exit code, a first line you cannot read, a harness block, silence → **not permission: ask the user.** Never retry in a loop, never reword a refused command to get it through, never run the operation by another route.
+Exit code **0** from `check`, `wait` or `answer <n> yes` for this request number, and nothing else. An error, an unknown exit code, a first line you cannot read, a harness block, silence → **not permission: ask the user.** Never retry in a loop, never reword a refused command to get it through, never run the operation by another route.
 
 The permission covers **exactly the content that was submitted**. A new commit, an edited file, another argument → a new request.
 
@@ -103,13 +103,13 @@ cd "<worktree>" && "$HOME/.config/vibe-flow/deploy-checker" wait <n>
 ```
 `wait` runs in the background (`run_in_background`), waits up to 24 hours, also for the user's answer, and returns the same codes, except 11.
 
-**Code 1:** read the line. The user refused → stop: do not run it, do not ask again, do not submit it under another name. The line names a slip in the form of the request (`--env-file` after `--`, a secret written into a file) → fix it and submit once more. Anything else (the checker is off, the operation is not accepted, an error, a second refusal) → ask the user the usual question.
+**Code 1:** read the line. The state is `used` and you have already run this request yourself → nothing to do: it is a background `wait` that woke up late, do not ask and do not run anything again. The user refused → stop: do not run it, do not ask again, do not submit it under another name. The line names a slip in the form of the request (`--env-file` after `--`, a secret written into a file) → fix it and submit once more. Anything else (the checker is off, the operation is not accepted, an error, a second refusal) → ask the user the usual question.
 
 ### Asking the user (code 11)
 
 1. Ask in **plain text, not `AskUserQuestion`** (it holds the session, and the user may answer in the owner's app instead). Say what will run, what could not be checked and why, then one question; for a merge it names the commit and the branch: "Deploy `<short-sha>` anyway? (push `<branch>` + merge into `<prod-branch>`)"
 2. Start `wait <n>` in the background and end the turn
-3. **The first answer counts**, whichever place it comes from:
+3. **The first answer counts**, whichever place it comes from. Step 5 is done once: a `wait` that returns 0 after you have already started it changes nothing:
    - in the owner's app → `wait` returns: 0 → Step 5, 1 → stop
    - in the chat → pass on the user's own words, verbatim (write a `'` inside them as `'\''`):
      ```bash
@@ -130,7 +130,7 @@ cd "<worktree>" && "$HOME/.config/vibe-flow/deploy-checker" wait <n>
 | merge | launch `vibe-flow:push-to-production` with `Worktree: <path>` and `Checker permission: <n>`. It runs `run <n> push`, then `run <n> merge`. CI still running when it returns → launch it again with the same number |
 | action | `run <n>` in the **background**: a data fix may take longer than 10 minutes |
 | migration on Supabase | `vibe-flow-supabase:supabase-admin` with `Worktree:` and `Checker permission: <n>`, or `run <n>` yourself, then the same verification |
-| web console | `vibe-flow:browser-operator` with `Worktree:`, `Checker permission: <n>` and the path to the steps file. It calls `use <n>` right before the final button |
+| web console | `vibe-flow:browser-operator` with `Worktree:`, `Checker permission: <n>` and the path to the steps file. It calls `use <n>` right before the final button and compares the file names it prints with the steps file |
 
 ```bash
 cd "<worktree>" && "$HOME/.config/vibe-flow/deploy-checker" run <n>

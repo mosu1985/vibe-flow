@@ -104,7 +104,8 @@ It exists only when the prompt from the main session has **all three**: the line
    ```bash
    cd "<worktree>" && "$HOME/.config/vibe-flow/deploy-checker" use <number>
    ```
-5. Exit code **0** → press that one button and check the result on the page. Any other code or an error → **do not press**, return the command's output
+   It prints the permitted files, one line each: `File: <absolute path>`
+5. Exit code **0** and the steps file from the prompt is among the printed files (compare the paths after `realpath`) → press that one button and check the result on the page. Another file, any other code or an error → **do not press**, return the command's output
 
 The number is good for one press. The press failed or the result is unclear → do not press again and do not call `use` again: return what is on the screen.
 
