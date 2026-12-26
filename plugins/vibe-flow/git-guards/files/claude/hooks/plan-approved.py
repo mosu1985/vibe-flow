@@ -26,6 +26,10 @@ worktree or a `gitdir:` file is refused), and the kit is installed there
 no foreign marks at all. The mark stays inside .git, where the model may not write in
 any version of the guard, so an old copy of this hook elsewhere is harmless.
 
+Next to every mark goes the approved text itself, monitorex-locks/plan-approved-text/<name>,
+byte for byte (its sha256 is the mark's sha256=). WHY: a plan file is often edited after the
+approval, and then nothing but this copy shows what the user agreed to.
+
 A refused plan is remembered (vibe-flow 1.3.5). When decide() refuses the approved text
 and the project has the plan gate on (a GG_PLAN_GATE / GG_PLAN_REQUIRED_TYPES /
 GG_PLAN_REQUIRED_NEW key in the main tree's .gitguards.conf), the hook writes
@@ -511,11 +515,12 @@ def copy_plan(common, name, text, source_dir):
     return None
 
 
-def write_mark(common, name, body):
-    """Atomic write of <common>/monitorex-locks/plan-approved/<name>; refuses symlinked dirs."""
+def _write_state(common, subdir, name, data):
+    """Atomic write of the bytes `data` to <common>/monitorex-locks/<subdir>/<name>;
+    refuses symlinked dirs."""
     common = os.path.realpath(common)
     locks = os.path.join(common, "monitorex-locks")
-    d = os.path.join(locks, "plan-approved")
+    d = os.path.join(locks, subdir)
     for x in (locks, d):
         if _is_link(x):
             raise OSError("symlink " + x)
@@ -524,8 +529,8 @@ def write_mark(common, name, body):
         raise OSError("symlink in " + d)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(body)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
         os.replace(tmp, os.path.join(d, name))
     except BaseException:
         try:
@@ -533,6 +538,19 @@ def write_mark(common, name, body):
         except OSError:
             pass
         raise
+
+
+def write_mark(common, name, body, plan):
+    """The approval mark plan-approved/<name> (raises when it cannot be written), then the
+    approved text itself, plan-approved-text/<name>, byte for byte: its sha256 is the mark's
+    `sha256=`. The text is a convenience for whoever reads the plan after it was edited, so a
+    failure there never cancels the mark. It needs no report either: a missing or an older
+    text does not match the mark, and the reader must compare the two."""
+    _write_state(common, "plan-approved", name, body.encode("utf-8"))
+    try:
+        _write_state(common, "plan-approved-text", name, plan.encode("utf-8"))
+    except Exception:
+        pass
 
 
 PENDING_SID = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -676,7 +694,7 @@ def main():
             if proj and os.path.isdir(proj):
                 common = _git_common(proj)
                 if common:
-                    write_mark(common, name, body)
+                    write_mark(common, name, body, plan)
                     written.add(common)
                     session_top = os.path.dirname(common)
                     clear_pending(common, p.get("session_id"))
@@ -712,7 +730,7 @@ def main():
                             refused.append("%s — %s" % (shown, why))
                             continue
                         if common not in written:
-                            write_mark(common, name, body)
+                            write_mark(common, name, body, plan)
                             written.add(common)
                         cp_note = copy_plan(common, name, plan, os.path.dirname(real))
                         if cp_note:

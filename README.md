@@ -68,6 +68,7 @@ The install ends with a guard self-test. If Python is broken after the install, 
 - GitHub CLI `gh` (`gh auth login`): lets Claude create and merge PRs itself
 - Codex CLI (`npm i -g @openai/codex` → `codex login`): a second, independent plan critic. The plan and code fragments are sent to OpenAI
 - Claude in Chrome extension: checks in the browser
+- Deploy checker: a program of your own at `~/.config/vibe-flow/deploy-checker` that answers "Deploy?" in your place (skill `deploy-request`). vibe-flow does not ship or create it; without it Claude always asks you
 
 ## How to work
 
@@ -129,7 +130,7 @@ One run rolls out exactly the commit `list` showed — never the working tree an
 
 ## Contents
 
-**Core `vibe-flow`**: agents plan-reviewer, security-reviewer, performance-reviewer, access-control-reviewer, codex-plan-critic, orchestration-router, team-planner, orchestrator, release-gate, senior-backend-engineer, test-runner, dev-server-restart, commit-and-ask, push-to-production, browser-operator, discovery-interview. Skills: `init`, `plan-mode-review`, `architecture-map`, `smoke-ui`.
+**Core `vibe-flow`**: agents plan-reviewer, security-reviewer, performance-reviewer, access-control-reviewer, codex-plan-critic, orchestration-router, team-planner, orchestrator, release-gate, senior-backend-engineer, test-runner, dev-server-restart, commit-and-ask, push-to-production, browser-operator, discovery-interview. Skills: `init`, `plan-mode-review`, `architecture-map`, `smoke-ui`, `deploy-request`.
 
 **`vibe-flow-vercel`**: vercel-deploy-monitor, vercel-logs-reader and log skills.
 **`vibe-flow-supabase`**: supabase-admin and a safe migrations skill.

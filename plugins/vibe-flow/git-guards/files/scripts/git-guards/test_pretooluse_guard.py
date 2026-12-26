@@ -566,10 +566,39 @@ def push_cases(tmp: str):
             os.chmod(pp, 0o644)
         elif name == "nohookspath":
             subprocess.run(["git", "-C", c, "config", "--unset", "core.hooksPath"], check=True)
+        elif name == "redirected":
+            subprocess.run(["git", "-C", c, "config", "core.hooksPath", os.path.join(tmp, "no-hooks")], check=True)
         elif name == "missing":
             os.remove(pp)
+    # `deploy-checker run <N> push` runs `git push` itself: the same check applies.
+    checker = '"$HOME/.config/vibe-flow/deploy-checker"'
+    checker_cases = [
+        ("deploy-checker push, hooks match origin", "ok", f"{checker} run 5 push", c, False),
+        ("deploy-checker push, pre-push missing", "missing", f"{checker} run 5 push", c, True),
+        ("deploy-checker push, pre-push edited", "edited", f"{checker} run 5 push", c, True),
+        ("deploy-checker push, core.hooksPath unset", "nohookspath", f"{checker} run 5 push", c, True),
+        ("deploy-checker push, core.hooksPath elsewhere", "redirected", f"{checker} run 5 push", c, True),
+        ("deploy-checker push, unquoted $HOME", "edited", "$HOME/.config/vibe-flow/deploy-checker run 5 push", c, True),
+        ("deploy-checker push, ~", "edited", "~/.config/vibe-flow/deploy-checker run 5 push", c, True),
+        ("deploy-checker push, full path", "edited", "/home/u/.config/vibe-flow/deploy-checker run 5 push", c, True),
+        ("deploy-checker push, quoted full path with a space", "edited",
+         "'/home/a b/.config/vibe-flow/deploy-checker' run 5 push", c, True),
+        ("deploy-checker push, VAR=1", "edited", f"X=1 {checker} run 5 push", c, True),
+        ("deploy-checker push, bash <file>", "edited", f"bash {checker} run 5 push", c, True),
+        ("deploy-checker push, number from a variable", "edited", f"{checker} run \"$N\" push", c, True),
+        ("deploy-checker push, cd &&", "edited", f"cd {fwd(c)} && {checker} run 5 push", OUTSIDE, True),
+        ("deploy-checker push, cd && with matching hooks", "ok", f"cd {fwd(c)} && {checker} run 5 push", OUTSIDE, False),
+        ("deploy-checker push has no -C", "edited", f"{checker} run 5 push -C {fwd(tmp)}", c, True),
+        ("deploy-checker run <N> is not a push", "edited", f"{checker} run 5", c, False),
+        ("deploy-checker run <N> merge is not a push", "edited", f"{checker} run 5 merge", c, False),
+        ("deploy-checker wait is not a push", "edited", f"{checker} wait 5", c, False),
+        ("deploy-checker check is not a push", "edited",
+         f"{checker} check merge --sha abc --branch push --proof p.json --task 'run 5 push'", c, False),
+        ("deploy-checker push inside echo", "edited", f"echo {checker} run 5 push", c, False),
+        ("another program, run 5 push", "edited", "npm run 5 push", c, False),
+    ]
     # (label, state, command, cwd, expect deny | "NA:<reason>")
-    return state, [
+    return state, checker_cases + [
         ("hooks match origin", "ok", "git push origin HEAD", c, False),
         ("installed pre-push edited", "edited", "git push origin HEAD", c, True),
         ("installed pre-push edited, git -C", "edited", f"git -C {fwd(c)} push", OUTSIDE, True),

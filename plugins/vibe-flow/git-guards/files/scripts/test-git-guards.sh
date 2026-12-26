@@ -1063,8 +1063,11 @@ gcase "Write lib/x.ts in the project" allow "$PGR" Write file_path "$PGR/lib/x.t
 gcase "git push with installed hooks equal to origin" allow "$PGR" Bash command "git push origin HEAD" "$PGR"
 echo '# rolled back by an old tree' >> "$PGH/pre-push"
 gcase "git push with installed pre-push differing from origin (H4)" deny "$PGR" Bash command "git push origin HEAD" "$PGR"
+gcase "deploy-checker run 5 push with installed pre-push differing from origin (H4)" deny "$PGR" Bash command '"$HOME/.config/vibe-flow/deploy-checker" run 5 push' "$PGR"
+gcase "deploy-checker run 5 merge — not a push" allow "$PGR" Bash command '"$HOME/.config/vibe-flow/deploy-checker" run 5 merge' "$PGR"
 bash "$PGR/scripts/install-git-guards.sh" >/dev/null 2>&1
 gcase "git push after reinstalling from origin" allow "$PGR" Bash command "git push origin HEAD" "$PGR"
+gcase "deploy-checker run 5 push after reinstalling from origin" allow "$PGR" Bash command '"$HOME/.config/vibe-flow/deploy-checker" run 5 push' "$PGR"
 
 # Policy without any plan keys on origin → no gate at all (projects that never opted in)
 { grep -v '^GG_PLAN_' "$PGR/.gitguards.conf"
@@ -1189,6 +1192,37 @@ git -C "$PA" commit -q --allow-empty -m i; git -C "$PA" worktree add -q "$TMP/pa
 echo p > "$GG_PLANS_DIR/wt.md"
 out=$(pa_in wt.md "$PA_GOOD" false | CLAUDE_PROJECT_DIR="$TMP/pa-wt" bash "$CH/plan-approved.sh")
 [ -f "$PAM/wt.md" ] && ok "session in a worktree — mark goes to the shared common dir" || bad "worktree session mark" "$out"
+# The approved text next to the mark: a plan edited after the approval can still be compared.
+PAT="$PA/.git/monitorex-locks/plan-approved-text"
+text_matches() {   # <common dir> <plan name>: sha256 of the saved text = sha256= of the mark
+    python3 -c 'import hashlib, os, sys
+d, n = os.path.join(sys.argv[1], "monitorex-locks"), sys.argv[2]
+mark = open(os.path.join(d, "plan-approved", n), encoding="utf-8").read().splitlines()
+text = open(os.path.join(d, "plan-approved-text", n), "rb").read()
+sys.exit(0 if "sha256=" + hashlib.sha256(text).hexdigest() in mark else 1)' "$1" "$2" 2>/dev/null
+}
+text_matches "$PA/.git" good.md \
+    && ok "approved text saved next to the mark, sha256 equal to the mark's" || bad "approved text" "$(ls "$PAT" 2>&1)"
+text_matches "$PA/.git" wt.md && ok "session in a worktree — the text goes to the shared common dir" || bad "worktree session text"
+[ ! -e "$PAT/nocodex.md" ] && [ ! -e "$PAT/agent.md" ] && [ -z "$(ls -A "$PAT" 2>/dev/null | grep '^\.tmp-')" ] \
+    && ok "a refused plan leaves no text, no temporary files left behind" || bad "text of a refused plan" "$(ls -A "$PAT" 2>&1)"
+echo plan > "$GG_PLANS_DIR/crlf.md"
+out=$(pa_run crlf.md $'# Plan\r\n\r\n## External review Codex\r\n\r\nGate: ✅ passed\r\n' false)
+text_matches "$PA/.git" crlf.md && [ "$(tr -cd '\r' < "$PAT/crlf.md" 2>/dev/null | wc -c | tr -d ' ')" = 5 ] \
+    && ok "CRLF plan — saved byte for byte" || bad "CRLF text" "$out"
+out=$(pa_run crlf.md "$PA_EN" false)
+text_matches "$PA/.git" crlf.md && ok "approved again with another text — the text is replaced together with the mark" || bad "text replaced" "$out"
+if [ "$REAL_SYMLINKS" = 1 ]; then
+    mv "$PAT" "$TMP/pa-text-kept" 2>/dev/null; mkdir -p "$TMP/pa-elsewhere"; ln -s "$TMP/pa-elsewhere" "$PAT"
+    echo plan > "$GG_PLANS_DIR/ln.md"; out=$(pa_run ln.md "$PA_GOOD" false); rc=$?
+    [ $rc -eq 0 ] && [ -z "$out" ] && [ -f "$PAM/ln.md" ] && [ -z "$(ls -A "$TMP/pa-elsewhere")" ] \
+        && ok "plan-approved-text is a symlink — no text through it, the mark is still written" || bad "symlinked text directory" "rc=$rc $out $(ls -A "$TMP/pa-elsewhere")"
+    rm -f "$PAT"; mv "$TMP/pa-text-kept" "$PAT" 2>/dev/null
+else na "plan-approved-text is a symlink — no text through it" "ln -s made a copy"; fi
+mkdir -p "$PAT/busy.md"; echo plan > "$GG_PLANS_DIR/busy.md"
+out=$(pa_run busy.md "$PA_GOOD" false); rc=$?
+[ $rc -eq 0 ] && [ -z "$out" ] && [ -f "$PAM/busy.md" ] && [ -z "$(ls -A "$PAT" | grep '^\.tmp-')" ] \
+    && ok "the text cannot be written — the mark is still written, the hook does not fail" || bad "unwritable text" "rc=$rc $out"
 mkdir -p "$PA/githooks"; cp "$ROOT/githooks/plan-gate.sh" "$PA/githooks/"; printf 'GG_PLAN_REQUIRED_TYPES="feat"\n' > "$PA/.gitguards.conf"
 printf '[feat]: x\n\nPlan: good.md\n' > "$TMP/pa-m"
 ( cd "$PA" && sh githooks/plan-gate.sh "$TMP/pa-m" ) >/dev/null 2>&1 && ok "end to end: plan-gate.sh accepts the hook's mark" || bad "end to end: hook mark accepted"
@@ -1498,6 +1532,8 @@ out=$(pa_run_h rp1.md "$(pr_plan "Репозиторий: \`$PAH/dev/a\` (осн
     && [ "$(printf '%s' "$out" | pa_msg_count "$PAH/dev/a")" -ge 1 ] \
     && echo "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if "decision" not in d else 1)' \
     && ok "hook: named repository — mark there (source=, same format) and in the session repo; the user is told where" || bad "hook: named repository" "$out"
+text_matches "$PAH/dev/a/.git" rp1.md && text_matches "$PA/.git" rp1.md \
+    && ok "hook: named repository — the approved text next to its mark, as in the session repo" || bad "hook: named repository text" "$out"
 # Without real symlinks (Git Bash copies) the symlinked monitorex-locks target is N/A, the rest still runs.
 RP2_LN="$PAH/dev/lockln"; RP2_SYM=symlink
 if [ "$REAL_SYMLINKS" != 1 ]; then RP2_LN="$PAH/dev/b"; RP2_SYM=outside; na "hook: symlinked monitorex-locks target refused" "ln -s made a copy"; fi
