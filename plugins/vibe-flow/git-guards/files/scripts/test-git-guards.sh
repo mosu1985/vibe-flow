@@ -1207,9 +1207,13 @@ text_matches "$PA/.git" wt.md && ok "session in a worktree — the text goes to 
 [ ! -e "$PAT/nocodex.md" ] && [ ! -e "$PAT/agent.md" ] && [ -z "$(ls -A "$PAT" 2>/dev/null | grep '^\.tmp-')" ] \
     && ok "a refused plan leaves no text, no temporary files left behind" || bad "text of a refused plan" "$(ls -A "$PAT" 2>&1)"
 echo plan > "$GG_PLANS_DIR/crlf.md"
-out=$(pa_run crlf.md $'# Plan\r\n\r\n## External review Codex\r\n\r\nGate: ✅ passed\r\n' false)
-text_matches "$PA/.git" crlf.md && [ "$(tr -cd '\r' < "$PAT/crlf.md" 2>/dev/null | wc -c | tr -d ' ')" = 5 ] \
-    && ok "CRLF plan — saved byte for byte" || bad "CRLF text" "$out"
+# The sample is built outside $(…): Git Bash drops \r before \n when it parses the text of a
+# command substitution again, and the hook would get a plan that never had them.
+PA_CRLF=$'# Plan\r\n\r\n## External review Codex\r\n\r\nGate: ✅ passed\r\n'
+crs() { tr -cd '\r' < "$1" 2>/dev/null | wc -c | tr -d ' '; }
+out=$(pa_run crlf.md "$PA_CRLF" false)
+text_matches "$PA/.git" crlf.md && [ "$(crs "$TMP/pa-in.plan")" = 5 ] && [ "$(crs "$PAT/crlf.md")" = 5 ] \
+    && ok "CRLF plan — saved byte for byte" || bad "CRLF text" "\r given: $(crs "$TMP/pa-in.plan"), saved: $(crs "$PAT/crlf.md") $out"
 out=$(pa_run crlf.md "$PA_EN" false)
 text_matches "$PA/.git" crlf.md && ok "approved again with another text — the text is replaced together with the mark" || bad "text replaced" "$out"
 if [ "$REAL_SYMLINKS" = 1 ]; then
