@@ -131,7 +131,11 @@ The user grants in advance automatic launch of vibe-flow agents under these rule
 
 ## 🐚 Shell commands
 - 🔴 **An `rm` that Claude Code cannot check stops the agent with a question, even in auto mode.** A removal whose target comes from a variable or `$(…)`, or an `rm` next to a `sh -c "…"` script, "requires explicit approval and cannot be auto-allowed by permission rules": no `allow` rule and no auto mode lets it through, the user has to press "Yes" by hand. A security reviewer's live sandbox probe (`S=…; rm -rf $S; … -- /bin/sh -c "…"`) stopped a whole session this way
-- So, in every agent: `rm` only on a literal absolute path or a guarded `"${VAR:?}"`, as a separate command; a multi-line probe or script goes into a file in the session scratchpad and runs as `sh <file>`, with no `rm` inside `sh -c`. Temporary files in the scratchpad need no cleanup at all
+- So, in every agent: `rm` only on a literal absolute path or a guarded `"${VAR:?}"`, as a separate command; a multi-line probe or script goes into a file in the session scratchpad and runs as `sh <file>`, with no `rm` inside `sh -c`.
+- **Leave no heavy leftovers.** Small files in the scratchpad (logs, scripts, screenshots) may stay. Before reporting the task done:
+  1. Move what must survive out of the scratchpad to a permanent folder: the finished file, what it is built from, and anything that cannot be made again (camera footage, paid generated clips)
+  2. Then remove what you created for this task: temporary browser profiles, `node_modules` and builds of trial installs, local throwaway databases, render fragments and frames. `rm -rf` with a literal absolute path, or the script that created them does it. A remote or shared database still needs the user's "yes"
+- **A script that starts a browser** deletes in `finally`, after the browser has exited, the temporary profile directory it created itself, never the user's real profile or one that is reused. One profile is about 60 MB: 405 forgotten ones once took 25 GB in two days
 
 ## 🌐 Browser
 - UI checks and work in web consoles — the `vibe-flow:browser-operator` agent (Claude in Chrome extension)
