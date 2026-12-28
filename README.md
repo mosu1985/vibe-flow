@@ -9,7 +9,7 @@ Installs into any project in a couple of minutes.
 
 ```
 Task
-  └─ 📋 Plan ── reviewers: security · performance · access · tests
+  └─ 📋 Plan ── reviewers: security · access · tests · performance (if load is touched)
                └─ external critic on a different model (Codex, if installed)
                └─ gate: no open critical/high issues → you approve the plan
   └─ 🔀 Implementation ── Claude itself or a crew of agents,
