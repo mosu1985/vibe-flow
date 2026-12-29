@@ -44,12 +44,19 @@ Write a JSON file with `Write` into the session's temp folder (`/private/tmp/cla
 
 ```json
 {"points":[{"point":"1","claim":"what was done and how it was checked","files":["/full/path/screenshot.png"]}],
- "not_verified":[{"what":"…","why":"…","risk":"…"}]}
+ "not_verified":[{"what":"…","why":"…","risk":"…"}],
+ "about":{"problem":"…","change":"…","if_fails":"…"}}
 ```
 
 - **`points`** — the items of the plan's "Steps" and "Verification" sections, one entry each. `point` is the item's number, counted through both sections in a row (8 steps → the first check is 9); begin `claim` with a few words of the item so it cannot be mistaken. The plan has no such sections → go by its own sections. No plan → the points of the user's task
 - **`files`** — full paths to screenshots inside the project tree or `/private/tmp/claude-<uid>`; at most 10 files, 15 MB. No screenshot for a point → `[]`
 - **`not_verified`** — everything you did not check, all three fields filled in
+- **`about`** — the card the user reads if the checker has to ask them. They get it on a phone, away from this session, with several sessions running at once: from these three fields alone they must understand what this is about. All three are required, 10–400 characters each, in the user's language:
+  - `problem` — what was wrong or missing, and who ran into it
+  - `change` — what will be different after this step, as the people who use the product will see it
+  - `if_fails` — what people will see if it does not work, and how to put it back
+  - 🔴 Plain words: no file, branch or function names, no commit hashes, no internal codes or jargon. "The manager could not open a recipe in the chat: the agent had no tool for it", not "add recipe tools to the MCP scope"
+  - 🔴 The truth, including the unpleasant part: the checker compares it with what will actually run and returns a request whose description promises more or hides a consequence
 
 **Enough:** the command you ran and its result ("`npm test` — 214 passed, among them the new case `refund twice`"); a screenshot of the changed screen in the state the plan describes; a query and its rows; the trial run of a migration with `ROLLBACK`; for a setting in an external service — its previous value, so that it can be put back.
 
@@ -107,7 +114,7 @@ cd "<worktree>" && "$HOME/.config/vibe-flow/deploy-checker" wait <n>
 
 ### Asking the user (code 11)
 
-1. Ask in **plain text, not `AskUserQuestion`** (it holds the session, and the user may answer in the owner's app instead). Say what will run, what could not be checked and why, then one question; for a merge it names the commit and the branch: "Deploy `<short-sha>` anyway? (push `<branch>` + merge into `<prod-branch>`)"
+1. Ask in **plain text, not `AskUserQuestion`** (it holds the session, and the user may answer in the owner's app instead). Start with the three points of `about`: the problem, the change, what happens if it fails. Then say what will run, what could not be checked and why, then one question; for a merge it names the commit and the branch: "Deploy `<short-sha>` anyway? (push `<branch>` + merge into `<prod-branch>`)"
 2. Start `wait <n>` in the background and end the turn
 3. **The first answer counts**, whichever place it comes from. Step 5 is done once: a `wait` that returns 0 after you have already started it changes nothing:
    - in the owner's app → `wait` returns: 0 → Step 5, 1 → stop
