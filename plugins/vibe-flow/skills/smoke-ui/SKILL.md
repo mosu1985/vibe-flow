@@ -39,13 +39,13 @@ Skip parameterized pages (`/orders/[id]`) or take a real id from the data — do
    select:mcp__claude-in-chrome__tabs_context_mcp,mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__get_page_text,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__browser_batch,mcp__claude-in-chrome__computer,mcp__claude-in-chrome__list_connected_browsers,mcp__claude-in-chrome__select_browser,mcp__claude-in-chrome__tabs_close_mcp
    ```
 2. `list_connected_browsers`. **More than one** browser → `AskUserQuestion` with ALL the options (you must not choose for the user), then `select_browser` with the chosen `deviceId`. Just one — use it.
-3. `tabs_context_mcp{createIfEmpty:true}` → remember the `tabId`.
+3. `tabs_context_mcp{createIfEmpty:true}` → remember the `tabId`. In Plan Mode this call stops the session with an Allow/Deny window: call `tabs_context_mcp{}` instead, and if the session has no tabs, `navigate{url}` without `tabId`: it opens a tab and returns the `tabId`. With tabs already there it would load over the first one, so pass the `tabId` of your own free tab.
 
 🔴 **The tab group opens in a SEPARATE Chrome window** — it may be behind the current one.
 
 🔴 **Different Chrome browsers/profiles — different cookies.** Connect to the wrong one and you get a 401 and a redirect to login while the user, on the same URL, sees their data. Before the run, open the target URL: thrown to login → you are in someone else's profile, switch (`AskUserQuestion` → `select_browser`), do NOT ask to sign in again. Any 4xx/5xx from an unauthenticated profile **does not count as a finding**: before reporting a defect, make sure the session existed.
 
-🔴 **Changing the extension's permissions reloads it and kills the tab group** — `tabId`s go stale (`Tab … no longer exists`), recreate via `tabs_context_mcp{createIfEmpty:true}`.
+🔴 **Changing the extension's permissions reloads it and kills the tab group** — `tabId`s go stale (`Tab … no longer exists`), recreate the tab as in item 3.
 
 🔴 **The extension needs site permissions.** Without them the page comes up as an error page and the tools answer `Frame with ID 0 is showing error page` — while `curl` returns 200. The user fixes it: `chrome://extensions` → Claude → Details → Site access → On all sites. Don't work around it yourself, return the instruction.
 

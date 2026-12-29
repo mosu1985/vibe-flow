@@ -10,6 +10,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "mcp__claude-in-chrome__(tabs_context_mcp|tabs_create_mcp|browser_batch)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/plan-browser-guard.py\"",
+            "timeout": 10
+          }
+        ]
       }
     ]
   }
