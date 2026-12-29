@@ -35,6 +35,8 @@ No `mcp__claude-in-chrome__*` tools at all → the extension is not installed. R
 
 **Step 2.** `tabs_context_mcp` with `createIfEmpty: true`: this is both the connection check and the creation of the tab group. For later tabs use `tabs_create_mcp` (it fails until the group exists).
 
+🔴 **In Plan Mode skip these two calls:** both stop the session with an Allow/Deny window that the user can answer only from the terminal. Open the page with `navigate` and `url`, **without `tabId`**, on its own and not inside `browser_batch`: it creates your tab without a question and returns the `tabId`. Work in that one tab. The same if a call was refused with "In Plan Mode this call stops the session".
+
 **The connection is judged only by the first real call:** the MCP schemas load even when the extension is disconnected. The error `Browser extension is not connected` → do not invent workarounds (curl, WebFetch, Playwright), and do not repeat the call more than once. Return:
 
 ```

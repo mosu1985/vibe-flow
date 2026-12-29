@@ -39,7 +39,7 @@ Skip parameterized pages (`/orders/[id]`) or take a real id from the data — do
    select:mcp__claude-in-chrome__tabs_context_mcp,mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__get_page_text,mcp__claude-in-chrome__read_console_messages,mcp__claude-in-chrome__read_network_requests,mcp__claude-in-chrome__browser_batch,mcp__claude-in-chrome__computer,mcp__claude-in-chrome__list_connected_browsers,mcp__claude-in-chrome__select_browser,mcp__claude-in-chrome__tabs_close_mcp
    ```
 2. `list_connected_browsers`. **More than one** browser → `AskUserQuestion` with ALL the options (you must not choose for the user), then `select_browser` with the chosen `deviceId`. Just one — use it.
-3. `tabs_context_mcp{createIfEmpty:true}` → remember the `tabId`.
+3. `tabs_context_mcp{createIfEmpty:true}` → remember the `tabId`. In Plan Mode this call stops the session with an Allow/Deny window: use `navigate{url}` without `tabId` instead, it opens the tab and returns the `tabId`.
 
 🔴 **The tab group opens in a SEPARATE Chrome window** — it may be behind the current one.
 
