@@ -7,7 +7,8 @@ In Plan Mode Claude Code itself shows "Claude in Chrome wants to create a browse
 window…" for these calls, even in a session started with bypass permissions, and an
 `allow` rule does not remove the window. It can be answered only from the terminal,
 so the session stands still until the user is back at the keyboard. `navigate`
-without `tabId` opens the session's tab with no window.
+without `tabId` opens the session's first tab with no window; if the session already
+has tabs, it loads over the first one, so the refusal says to look at them first.
 
 The guard only refuses, it never grants a permission. Any parse problem lets the
 call through: the worst case is the window the user would have seen anyway.
@@ -21,12 +22,13 @@ PREFIX = "mcp__claude-in-chrome__"
 
 REASON = (
     "In Plan Mode this call stops the session with an Allow/Deny window for the user. "
-    "Do this instead: call `mcp__claude-in-chrome__navigate` with `url` and WITHOUT `tabId` "
-    "(on its own, not inside `browser_batch`): it opens the session's tab without a question "
-    "and returns its `tabId`. Several browsers connected: `select_browser` first. "
-    "You already have a tab: reuse it with `navigate` and its `tabId`; one tab is enough in "
-    "Plan Mode. `navigate` did not respond: repeat it once. The task really needs a second "
-    "tab: do that part after the plan is approved."
+    "Do this instead. 1) Call `mcp__claude-in-chrome__tabs_context_mcp` with no arguments: it asks "
+    "nothing and lists the session's tabs. 2) No tabs: call `mcp__claude-in-chrome__navigate` with "
+    "`url` and WITHOUT `tabId`, on its own, not inside `browser_batch`: it opens a tab and returns "
+    "its `tabId`. 3) There are tabs: `navigate` without `tabId` would load over the first of them, "
+    "so pass the `tabId` of a tab that you opened and no longer need. Every tab is in use (another "
+    "agent of this session, the user): do not take one, leave this part until the plan is approved. "
+    "Several browsers connected: `select_browser` first. `navigate` did not respond: repeat it once."
 )
 
 
