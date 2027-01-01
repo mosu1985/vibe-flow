@@ -1416,6 +1416,21 @@ pr_plan() { printf '# P\n\n%s\n\n## 🧑‍⚖️ External review Codex\n\nГе�
 tr_py() { pa_py 'm.target_repos(args[0])' "$1"; }
 [ "$(tr_py "$(printf '# T\n\nРепозиторий: `~/dev/x` (комментарий, `~/dev/y` не трогаем)\n\n## A\n')")" = "['~/dev/x']" ] \
     && ok "target_repos: path is the first token, the rest of the line is a comment (M2)" || bad "target_repos first token" "$(tr_py "$(printf 'Репозиторий: `~/dev/x` (комментарий, `~/dev/y`)\n')")"
+# An unquoted path with spaces: is_dir tells which folders exist, here the list after the plan.
+ts_py() { pa_py 'm.target_repos(args[0], lambda p: p in args[1:])' "$@"; }
+ts_case() {   # ts_case <name> <expected> <header line> <existing folder…>
+    local name="$1" want="$2" got; shift 2
+    got=$(ts_py "$(printf '# T\n%b\n## A\n' "$1")" "${@:2}")
+    [ "$got" = "$want" ] && ok "target_repos: $name" || bad "target_repos: $name" "$got"
+}
+ts_case "unquoted path with a space — the folder that exists" "['~/dev/My App']" 'Репозиторий: ~/dev/My App' '~/dev/My App'
+ts_case "unquoted path with two spaces in the name, then a comment" "['~/dev/My Big App']" 'Repository: ~/dev/My Big App (main one)' '~/dev/My Big App'
+ts_case "unquoted path with a space, a comma and a comment" "['~/dev/My App']" 'Репозиторий: ~/dev/My App, второй' '~/dev/My App'
+ts_case "the first token exists — the rest stays a comment" "['~/dev/My']" 'Репозиторий: ~/dev/My App' '~/dev/My' '~/dev/My App'
+ts_case "no folder at all — the first token, refused later with a reason" "['~/dev/My']" 'Репозиторий: ~/dev/My App' '~/dev/other'
+ts_case "a folder is never looked for inside brackets" "['~/dev/My']" 'Репозиторий: ~/dev/My (App)' '~/dev/My (App)'
+ts_case "backticks are read as written" "['~/dev/My']" 'Репозиторий: `~/dev/My` App' '~/dev/My App'
+ts_case "only U+0020 joins words, not a tab" "['~/dev/My']" 'Репозиторий: ~/dev/My\tApp' "$(printf '~/dev/My\tApp')"
 [ "$(tr_py "$(printf 'Repository: /abs/y\nРепозиторий: ~/dev/z, ~/dev/w\nРепозиторий: /abs/y\n')")" = "['/abs/y', '~/dev/z']" ] \
     && ok "target_repos: English form, one repository per line, comma is not a separator, duplicates collapsed" || bad "target_repos lines" "$(tr_py "$(printf 'Repository: /abs/y\nРепозиторий: ~/dev/z, ~/dev/w\n')")"
 [ "$(tr_py "$(printf '# T\n\n## Раздел\n\nРепозиторий: ~/dev/x\n')")" = "[]" ] \
@@ -1564,6 +1579,12 @@ out=$(pa_run_h rp8.md "$(printf '# P\nРепозиторий: %s\nРепозит
 n=$(printf '%s' "$out" | python3 -c 'import json,sys; t=sys.stdin.read(); d=json.JSONDecoder(); o,i=d.raw_decode(t); print(1 if not t[i:].strip() else 2)' 2>/dev/null)
 [ "$n" = 1 ] && echo "$out" | grep -q 'without' && [ -f "$(mk "$PAH/dev/a" rp8.md)" ] \
     && ok "hook: critic skipped + named repositories (one is the session repo) — ONE JSON object, both messages" || bad "hook: one JSON" "$out"
+pr_repo "$PAH/dev/my app"; pr_repo "$PAH/dev/no kit" nokit
+echo plan > "$GG_PLANS_DIR/rp10.md"
+out=$(pa_run_h rp10.md "$(pr_plan "$(printf 'Репозиторий: ~/dev/my app\nРепозиторий: ~/dev/no kit')")" false)
+[ -f "$(mk "$PAH/dev/my app" rp10.md)" ] && [ ! -f "$(mk "$PAH/dev/no kit" rp10.md)" ] \
+    && [ "$(printf '%s' "$out" | pa_msg_count "$PAH/dev/my app")" -ge 1 ] && echo "$out" | grep -q '~/dev/no kit .*kit is not installed there' \
+    && ok "hook: unquoted path with a space — mark there; without the kit it is still refused" || bad "hook: path with a space" "$out"
 out=$(pa_run good.md "$PA_GOOD" false)
 [ -z "$out" ] && ok "hook: plan without 'Репозиторий:' — silent, as before" || bad "hook: silent without targets" "$out"
 echo plan > "$GG_PLANS_DIR/rp9.md"
