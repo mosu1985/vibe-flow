@@ -16,8 +16,12 @@ Where the mark goes: the common dir of the session's project ($CLAUDE_PROJECT_DI
 as before, AND the common dir of every repository the plan names in its HEADER (the
 text above the first `## `), one per line from the start of the line:
     Репозиторий: ~/dev/tg-assistant (any comment)      Repository: /abs/path
-The path is the first token (whole if in backticks), the rest is a comment. That
-list is part of the text the user approved. A named repository is accepted only if
+The path is the first token (whole if in backticks), the rest is a comment. When
+no folder has that name and the line goes on after a space, the words that follow are
+added one by one until a folder exists (`~/dev/My App`). WHY: an unquoted path with a
+space was cut at it, the mark was refused and the session asked the user again about a
+plan they had already approved. That list is part of the text the user approved.
+A named repository is accepted only if
 (accept_repo): absolute or `~`, no symlinks in the path, inside realpath($HOME) by
 commonpath, a MAIN working tree (P/.git is a directory and is the common dir — a
 worktree or a `gitdir:` file is refused), and the kit is installed there
@@ -229,8 +233,8 @@ def decide(plan, found):
 
 
 TARGET_LINE = re.compile(r"^(?:Репозиторий|Repository):[ \t]*(.*)$")
-# A plain space (U+0020) is allowed: it only survives inside backticks (target_repos cuts an
-# unquoted token at whitespace), and Windows home folders often have one ("C:/Users/A B").
+# A plain space (U+0020) is allowed: it survives inside backticks and in an unquoted path
+# whose folder exists (_spaced_path); Windows home folders often have one ("C:/Users/A B").
 # Tabs, line breaks and every other Unicode space stay refused.
 TARGET_PATH = re.compile(r"^[~/](?:[^\s`]| )*$")
 DRIVE_TARGET_PATH = re.compile(r"^[A-Za-z]:[\\/](?:[^\s`]| )*$")     # Windows only: C:/…, C:\…
@@ -260,8 +264,20 @@ def _target_like(token):
     return bool(TARGET_PATH.match(token or "") or (WINDOWS and DRIVE_TARGET_PATH.match(token or "")))
 
 
-def target_repos(plan):
-    """Raw paths the header names, one per `Репозиторий:` / `Repository:` line, in order."""
+def _spaced_path(rest, is_dir):
+    """Unquoted path with plain spaces: the shortest beginning of `rest` that is a folder.
+    Brackets and backticks start a comment; only U+0020 joins words (_target_like)."""
+    text = re.split(r"[`(]", rest, maxsplit=1)[0]
+    for m in re.finditer(r" +|$", text):
+        path = text[:m.start()].rstrip(",;")
+        if _target_like(path) and is_dir(path):
+            return path
+    return ""
+
+
+def target_repos(plan, is_dir=None):
+    """Raw paths the header names, one per `Репозиторий:` / `Repository:` line, in order.
+    `is_dir(raw path)` lets an unquoted path contain spaces; without it the first token is taken."""
     out = []
     for line in _header_lines(plan):
         m = TARGET_LINE.match(line)
@@ -273,6 +289,8 @@ def target_repos(plan):
             token = rest[1:end] if end > 0 else ""
         else:
             token = re.split(r"[\s(]", rest, maxsplit=1)[0].rstrip(",;")
+            if is_dir and _target_like(token) and not is_dir(token):
+                token = _spaced_path(rest, is_dir) or token
         if token and _target_like(token) and token not in out:
             out.append(token)
         elif token and not _target_like(token) and token.strip(",;"):
@@ -701,15 +719,15 @@ def main():
         except Exception:
             pass
         # 2. The repositories the plan's header names.
-        targets = target_repos(plan)
+        # HOME only: with HOME unset no target is accepted (fail-closed). On
+        # Windows outside Git Bash HOME may be absent; the profile is the home there.
+        home = os.environ.get("HOME") or (os.path.expanduser("~") if WINDOWS else "")
+        targets = target_repos(plan, lambda raw: bool(home) and os.path.isdir(expand_target(raw, home) or ""))
         if targets:
             if header_hidden(plan):
                 notes.append("Marks for the repositories named in the plan were NOT written: the plan header "
                              "contains text the approval window may not show (<!--, <details>, a code fence or control characters).")
             else:
-                # HOME only: with HOME unset no target is accepted (fail-closed). On
-                # Windows outside Git Bash HOME may be absent; the profile is the home there.
-                home = os.environ.get("HOME") or (os.path.expanduser("~") if WINDOWS else "")
                 deadline = time.monotonic() + TARGETS_DEADLINE
                 ok_list, refused, not_copied = [], [], []
                 for i, raw in enumerate(targets):
